@@ -11,6 +11,7 @@ import {
   findAnyCachedToken,
   writeActiveAccount,
 } from './cache.js'
+import { CliError, ExitCode } from '../output/errors.js'
 
 const require = createRequire(import.meta.url)
 const wsModule = require('ws') as typeof import('ws')
@@ -113,7 +114,9 @@ export async function login(
 ): Promise<{ token: string; account: string }> {
   const c = await accountClient(url)
   const info = await c.login(email, password)
-  if (!info.token) throw new Error('login succeeded but no token returned')
+  if (!info.token) {
+    throw new CliError(ExitCode.Server, 'login succeeded but no token returned')
+  }
   return { token: info.token, account: info.account }
 }
 
@@ -162,7 +165,7 @@ export async function signUpAndCache(
     }
   }
   if (token === undefined || token === '')
-    throw new Error('signUp succeeded but no session token was returned')
+    throw new CliError(ExitCode.Server, 'signUp succeeded but no session token was returned')
   await setCachedCreds(url, email, {
     accountToken: token,
     workspaces: {},
@@ -187,7 +190,9 @@ export async function createWorkspace(
 ): Promise<CreateWorkspaceResult> {
   const c = await accountClient(url, token)
   const result = await c.createWorkspace(workspaceName)
-  if (!result.token) throw new Error('createWorkspace succeeded but no token returned')
+  if (!result.token) {
+    throw new CliError(ExitCode.Server, 'createWorkspace succeeded but no token returned')
+  }
   await setCachedWorkspaceToken(url, email, workspaceName, {
     token: result.token,
     workspaceId: result.workspace ?? '',
@@ -231,7 +236,8 @@ export async function connectPlatform(opts: ConnectArgs): Promise<PlatformClient
   let resolvedEmail = email
 
   if (!workspace) {
-    throw new Error(
+    throw new CliError(
+      ExitCode.Validation,
       'workspace required: pass --workspace, set HULY_WORKSPACE, or run `huly workspace use <name>`',
     )
   }
@@ -257,7 +263,10 @@ export async function connectPlatform(opts: ConnectArgs): Promise<PlatformClient
       }
     }
     if (!token) {
-      throw new Error('auth required: set HULY_EMAIL/HULY_PASSWORD, HULY_TOKEN, or run `huly login`')
+      throw new CliError(
+        ExitCode.Auth,
+        'auth required: set HULY_EMAIL/HULY_PASSWORD, HULY_TOKEN, or run `huly login`',
+      )
     }
   }
 
@@ -308,5 +317,8 @@ export async function resolveToken(opts: {
   }
   const any = await findAnyCachedToken(url)
   if (any) return any.token
-  throw new Error('auth required: set HULY_EMAIL/HULY_PASSWORD, HULY_TOKEN, or run `huly login`')
+  throw new CliError(
+    ExitCode.Auth,
+    'auth required: set HULY_EMAIL/HULY_PASSWORD, HULY_TOKEN, or run `huly login`',
+  )
 }

@@ -60,9 +60,26 @@ describe('auth cache', () => {
     expect(await getCachedWorkspaceToken('https://example.test', 'missing', 'ws')).toBeUndefined()
   })
 
-  it('throws malformed JSON', async () => {
-    await fs.mkdir(join(root, 'huly'), { recursive: true })
-    await fs.writeFile(join(root, 'huly', 'credentials.json'), '{')
-    await expect(loadCredentials()).rejects.toThrow()
+  it('quarantines malformed JSON instead of bricking every later command', async () => {
+    const dir = join(root, 'huly')
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(join(dir, 'credentials.json'), '{')
+    // A corrupt credentials.json used to reject here. There is no
+    // `huly logout`, so an unhandled SyntaxError left the user with no
+    // recovery path short of hand-editing the file. It is now quarantined
+    // and treated as a cache miss.
+    await expect(loadCredentials()).resolves.toEqual({})
+    const remaining = await fs.readdir(dir)
+    // The original file is quarantined, not silently destroyed.
+    expect(remaining.some((f) => f.startsWith('credentials.json.corrupt.'))).toBe(true)
+  })
+
+  it('writes credentials atomically via a temp file and rename', async () => {
+    await saveCredentials({ 'https://example.test': { 'a@b.test': { accountToken: 't', workspaces: {} } } })
+    const dir = join(root, 'huly')
+    const remaining = await fs.readdir(dir)
+    // No temp files left behind, and permissions are still hardened.
+    expect(remaining.filter((f) => f.endsWith('.tmp'))).toEqual([])
+    expect((await stat(join(dir, 'credentials.json'))).mode & 0o777).toBe(0o600)
   })
 })

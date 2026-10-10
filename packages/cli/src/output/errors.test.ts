@@ -40,6 +40,38 @@ describe('CliError and handleError', () => {
   it('maps CliError directly', () => {
     expect(() => handleError(new CliError(ExitCode.Ambiguous, 'many'))).toThrow('exit:8')
   })
+
+  // Regression: Huly's SDK raises PlatformError with a *string* status code
+  // (`platform:status:AccountNotFound`), which matched none of the numeric
+  // or PLATFORM_* branches above. A wrong password therefore exited 1
+  // (Generic) instead of 3 (Auth), so `case $? in 3) huly login` never ran.
+  describe('platform status codes', () => {
+    it.each([
+      ['platform:status:AccountNotFound', ExitCode.Auth],
+      ['platform:status:AccountNotConfirmed', ExitCode.Auth],
+      ['platform:status:Forbidden', ExitCode.Auth],
+      ['platform:status:WorkspaceNotFound', ExitCode.NotFound],
+      ['platform:status:PersonNotFound', ExitCode.NotFound],
+      ['platform:status:AccountAlreadyExists', ExitCode.Conflict],
+      ['platform:status:BadRequest', ExitCode.Validation],
+      ['platform:status:WorkspaceLimitReached', ExitCode.Validation],
+    ])('maps a structured %s to exit %s', (statusCode, expected) => {
+      expect(() => handleError({ status: { code: statusCode }, message: 'boom' })).toThrow(`exit:${expected}`)
+    })
+
+    it('falls back to matching the status code embedded in the message', () => {
+      // This is the shape the real CLI prints: the PlatformError message
+      // text carries the code and there is no structured `status` field.
+      expect(() => handleError(new Error('ERROR: platform:status:AccountNotFound {}'))).toThrow('exit:3')
+      expect(() => handleError(new Error('ERROR: platform:status:WorkspaceNotFound {}'))).toThrow('exit:2')
+    })
+
+    it('does not misclassify an unmapped status code', () => {
+      expect(() => handleError({ status: { code: 'platform:status:SomethingElse' }, message: 'x' })).toThrow(
+        'exit:1',
+      )
+    })
+  })
 })
 
 describe('retry', () => {

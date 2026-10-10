@@ -52,6 +52,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`--status-category` was broken against every real workspace, silently
+  disabling the ProjectToDo cascade trigger.** `resolveStatusByCategory`
+  queried `IssueStatus` with `{ space: project._id }`, but `IssueStatus`
+  records live in `core:space:Model` and are identified by `ofAttribute` —
+  every other status lookup in the file (`firstStatus`, `resolveStatus`,
+  `issue list --status-category`) already filters that way. Against a live
+  v0.7.426 workspace the query matched nothing, so
+  `huly issue create --status-category ToDo` failed with
+  `no statuses in category "ToDo" for project TSK / available categories in
+  this project: (none)`, and because `createIssue`'s opinionated path
+  swallows that `NotFound` and falls back to `resolveStatus(undefined)`,
+  **every new issue silently landed in `Backlog` instead of `ToDo`**.
+  That is precisely the category that makes the server-side `ProjectToDo`
+  cascade fire for an assignee, so the documented opinionated default was
+  not happening. Fixed to filter by `ofAttribute`; verified against a live
+  workspace that `--status-category ToDo` and the bare default both now
+  resolve to `tracker:status:Todo`.
+- **`--status-category` casing was inconsistent between commands.**
+  `issue list` validated the category case-sensitively while
+  `create`/`update` resolved it case-insensitively, so `--status-category
+  active` worked on create but was rejected on list. The list-side filter
+  also compared the stored category against the raw input
+  (`'Active' === 'active'`), so even past validation it matched nothing.
+  Both now fold case, matching `resolveStatusByCategory`.
+- **Platform status codes fell through to exit `1`.** Huly's SDK raises
+  `PlatformError`, which carries a *string* status code
+  (`platform:status:AccountNotFound`) rather than a numeric HTTP status, so
+  none of the `PLATFORM_*`/`401`/`403` branches in `handleError` matched.
+  A wrong password or unknown account therefore exited `1` (Generic),
+  making credential failures indistinguishable from crashes. Added a
+  mapping from `platform:status:*` onto the documented exit-code table,
+  matching both a structured `status.code` and the code embedded in the
+  message text (which is the shape the CLI actually prints).
+  `AccountNotFound`/`AccountNotConfirmed`/`Forbidden` → `3`,
+  `WorkspaceNotFound`/`PersonNotFound` → `2`, `BadRequest` → `4`,
+  `AccountAlreadyExists` → `6`. Unmapped statuses still exit `1`.
+- **`huly issue create --dry-run` mutated the server before the dry-run guard.**
+  Three writes happened ahead of the `if (opts.dryRun)` bail-out: the
+  `$inc: { sequence: 1 }` on the Project that reserves an issue number, the
+  `uploadMarkup` of the description (a blob write to MinIO), and
+  `ensureDefaultStatuses` (creating `IssueStatus` docs). `--dry-run` is
+  documented as "print intended tx, do not apply", and `resolvePriority`
+  already gated its own seeding on `dryRun` — so issue create was
+  inconsistent with its own documented contract. Every dry run silently
+  burned an issue number and, when a description was supplied, left an
+  orphaned blob in storage. Fixed: `--dry-run` now reads the current
+  sequence and predicts the next number instead of `$inc`-ing it, carries
+  the raw markup in the preview instead of uploading it, and skips status
+  seeding (reporting the same "no IssueStatus" condition a real create
+  would hit). The `$inc` rollback path for genuine failures is unchanged.
+- **The default issue status was effectively arbitrary.** `firstStatus`
+  sorted `IssueStatus` docs with `(a.rank ?? 0) - (b.rank ?? 0)`, but
+  `rank` is not a number on the wire — the platform stores it as a
+  fraction-index string like `'0|aaaaa:'`. String subtraction yields `NaN`,
+  `toSorted` reads a `NaN` comparator result as `0`, and the sort became a
+  stable no-op. The "lowest-rank status" default therefore returned
+  whatever order `findAll` happened to produce, so it varied by workspace
+  and by server-side storage order. Fixed by comparing the fraction-index
+  strings with `localeCompare`, matching what `resolveStatusByCategory`
+  already did. Exported as `compareStatusRank` and covered by regression
+  tests. Note: on a live v0.7.426 workspace `IssueStatus.rank` is `null`,
+  so this defect was latent there and the fix is defensive — it matters
+  for workspaces and versions that do populate `rank`.
+- **Auth failures exited `1` instead of the documented `3`/`4`.** The auth
+  client threw bare `Error`s for `auth required`, `workspace required`, and
+  the "succeeded but no token returned" cases. `handleError` classifies
+  `CliError` first and falls through to `ExitCode.Generic`, so scripts doing
+  `case $? in 3) huly login ;; esac` — which the docs explicitly
+  encourage — never fired. `env.ts`'s `requireUrl` already threw the
+  correct `CliError`, so this was an inconsistency within the same layer.
+  Fixed to use `CliError` with `Auth` (3), `Validation` (4), and `Server` (7).
+- **A corrupt `credentials.json` bricked every subsequent command.**
+  `saveCredentials` used a plain truncating `writeFile` while
+  `saveBootstrap` already used tmp-file + `rename`, and `loadCredentials`
+  only handled `ENOENT` — so a `SyntaxError` escaped. A crash mid-write, or
+  two concurrent CLI processes racing the read-modify-write in
+  `setCachedCreds`/`setCachedWorkspaceToken`, left unparseable JSON that
+  every later command died on. There is no `huly logout`, so the only
+  recovery was hand-editing the file. Fixed: `saveCredentials` now writes
+  atomically (temp file → chmod → rename), and `loadCredentials` quarantines
+  a corrupt file (matching `loadBootstrap`) and treats it as a cache miss.
+
 - **`huly issue create` returned an off-by-one id in the bypass path.** The
   bypass helper used `tx._id` instead of `tx.objectId`. Since
   `TxFactory.createTxCreateDoc` calls `generateId()` twice — once for the

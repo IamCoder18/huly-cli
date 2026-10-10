@@ -122,26 +122,56 @@ async function resolveProject(client: PlatformClient, identifier?: string): Prom
   return await pickProject(all, 'Project:')
 }
 
-async function firstStatus(client: PlatformClient, project: Project): Promise<Ref<Doc>> {
+/**
+ * Order IssueStatus docs by `rank`.
+ *
+ * `rank` is NOT a number on the wire — the platform stores it as a
+ * fraction-index string like `'0|aaaaa:'` (see `ensureDefaultStatuses`
+ * below). The previous comparator did numeric subtraction
+ * (`(a.rank ?? 0) - (b.rank ?? 0)`), which evaluates to NaN for these
+ * strings. `toSorted` treats a NaN comparator result as 0, so the sort
+ * was a stable no-op and `firstStatus` returned whatever order
+ * `findAll` happened to produce — making the "lowest-rank status"
+ * default arbitrary and workspace-order-dependent.
+ *
+ * Fraction-index strings sort correctly under `localeCompare`, which is
+ * also what `resolveStatusByCategory` below already uses. Keep the two
+ * in sync.
+ */
+export function compareStatusRank(a: Doc, b: Doc): number {
+  return String((a as { rank?: unknown }).rank ?? '').localeCompare(
+    String((b as { rank?: unknown }).rank ?? ''),
+  )
+}
+
+async function firstStatus(client: PlatformClient, project: Project, dryRun?: boolean): Promise<Ref<Doc>> {
   const ofAttribute = 'tracker:attribute:IssueStatus' as Ref<Doc>
   const statuses = (await client.findAll(CLASS.IssueStatus as Ref<Class<Doc>>, { ofAttribute })) as Doc[]
   if (statuses.length === 0) {
-    await ensureDefaultStatuses(client, project)
-    const rechecked = (await client.findAll(CLASS.IssueStatus as Ref<Class<Doc>>, { ofAttribute })) as Doc[]
-    if (rechecked.length === 0) {
-      throw new CliError(
-        ExitCode.NotFound,
-        `no IssueStatus in workspace; tried to auto-seed but the workspace model may be missing tracker attributes`,
-        'try running: huly issue create with --status in another workspace, then come back',
-      )
+    // Seeding writes IssueStatus docs. `--dry-run` must not mutate, so it
+    // skips the seed and reports the same "nothing to pick from" error a
+    // real create would hit.
+    if (!dryRun) {
+      await ensureDefaultStatuses(client, project)
+      const rechecked = (await client.findAll(CLASS.IssueStatus as Ref<Class<Doc>>, {
+        ofAttribute,
+      })) as Doc[]
+      if (rechecked.length === 0) {
+        throw new CliError(
+          ExitCode.NotFound,
+          `no IssueStatus in workspace; tried to auto-seed but the workspace model may be missing tracker attributes`,
+          'try running: huly issue create with --status in another workspace, then come back',
+        )
+      }
+      return rechecked.toSorted(compareStatusRank)[0]._id
     }
-    return rechecked.toSorted(
-      (a, b) => ((a as { rank?: number }).rank ?? 0) - ((b as { rank?: number }).rank ?? 0),
-    )[0]._id
+    throw new CliError(
+      ExitCode.NotFound,
+      'no IssueStatus in workspace (dry run — default statuses were not seeded)',
+      'run `huly issue create` without --dry-run to seed the default statuses',
+    )
   }
-  return statuses.toSorted(
-    (a, b) => ((a as { rank?: number }).rank ?? 0) - ((b as { rank?: number }).rank ?? 0),
-  )[0]._id
+  return statuses.toSorted(compareStatusRank)[0]._id
 }
 
 /**
@@ -183,8 +213,13 @@ async function ensureDefaultStatuses(client: PlatformClient, project: Project): 
   }
 }
 
-async function resolveStatus(client: PlatformClient, project: Project, name?: string): Promise<Ref<Doc>> {
-  if (!name) return await firstStatus(client, project)
+async function resolveStatus(
+  client: PlatformClient,
+  project: Project,
+  name?: string,
+  dryRun?: boolean,
+): Promise<Ref<Doc>> {
+  if (!name) return await firstStatus(client, project, dryRun)
   const ofAttribute = 'tracker:attribute:IssueStatus' as Ref<Doc>
   const all = (await client.findAll(CLASS.IssueStatus as Ref<Class<Doc>>, { ofAttribute })) as Array<
     Doc & { label?: string; name?: string }
@@ -226,17 +261,28 @@ async function resolveStatusByCategory(
       `valid categories: ${valid.join(', ')}`,
     )
   }
+  // IssueStatus records live in `core:space:Model` and are identified by
+  // `ofAttribute` — they are NOT scoped to the project's space. This query
+  // used to filter `{ space: project._id }`, which matched nothing on a
+  // real workspace: `huly issue create --status-category ToDo` failed with
+  // "available categories in this project: (none)", and because
+  // createIssue's opinionated path swallows that NotFound and falls back to
+  // resolveStatus(undefined), every new issue silently landed in Backlog
+  // instead of ToDo — which is precisely the category that makes the
+  // server-side ProjectToDo cascade fire for an assignee. Filter the same
+  // way firstStatus/resolveStatus/listIssues do.
+  const ofAttribute = 'tracker:attribute:IssueStatus' as Ref<Doc>
   const statuses = (await client.findAll(CLASS.IssueStatus as Ref<Class<Doc>>, {
-    space: project._id,
+    ofAttribute,
   })) as Array<Doc & { category?: string; rank?: string }>
   const matching = statuses
     .filter((s) => stripStatusCategoryPrefix(String(s.category ?? '')).toLowerCase() === lower)
-    .toSorted((a, b) => String(a.rank ?? '').localeCompare(String(b.rank ?? '')))
+    .toSorted(compareStatusRank)
   if (matching.length === 0) {
     throw new CliError(
       ExitCode.NotFound,
       `no statuses in category "${category}" for project ${project.identifier}`,
-      `available categories in this project: ${[...new Set(statuses.map((s) => stripStatusCategoryPrefix(String(s.category ?? ''))))].filter(Boolean).join(', ') || '(none)'}`,
+      `available categories in this workspace: ${[...new Set(statuses.map((s) => stripStatusCategoryPrefix(String(s.category ?? ''))))].filter(Boolean).join(', ') || '(none — the workspace may not have the tracker migration applied)'}`,
     )
   }
   return matching[0]._id
@@ -459,7 +505,11 @@ export async function listIssues(opts: {
     } else if (opts.statusCategory) {
       const wanted = String(opts.statusCategory)
       const valid = ['UnStarted', 'ToDo', 'Active', 'Won', 'Lost']
-      if (!valid.includes(wanted)) {
+      // Match resolveStatusByCategory, which accepts any casing
+      // ('active', 'ACTIVE', 'Active'). This list-side check used to be
+      // case-sensitive, so `--status-category active` worked on create and
+      // update but was rejected on list.
+      if (!valid.some((c) => c.toLowerCase() === wanted.toLowerCase())) {
         throw new CliError(
           ExitCode.Validation,
           `invalid --status-category: ${wanted}`,
@@ -475,7 +525,9 @@ export async function listIssues(opts: {
         { ofAttribute } as any,
       )) as Array<Doc & { category?: string; label?: string; name?: string }>
       const matchingIds = statuses
-        .filter((s) => stripStatusCategoryPrefix(String(s.category ?? '')) === wanted)
+        .filter(
+          (s) => stripStatusCategoryPrefix(String(s.category ?? '')).toLowerCase() === wanted.toLowerCase(),
+        )
         .map((s) => s._id)
       if (matchingIds.length === 0) {
         throw new CliError(
@@ -721,28 +773,41 @@ export async function createIssue(opts: IssueCreateOpts): Promise<void> {
     // `memdb.ts:505`), so we read the new sequence from there. We rely on
     // `retrieve: true` to avoid a second round-trip; on SDKs that return
     // only `{ objectId }`, `findOne` is the fallback.
+    //
+    // `--dry-run` must not mutate the server, so it does NOT `$inc`; it reads
+    // the current sequence and predicts the next number instead. The real
+    // create still `$inc`s, so a concurrent creator can push the actual
+    // number higher — that race is inherent to the front-end approach this
+    // mirrors, and the dry-run preview is explicitly a prediction.
     let number: number
-    try {
-      const incResult = (await withSpinner('Reserving issue number…', () =>
-        client.updateDoc(
-          CLASS.Project as Ref<Class<Doc>>,
-          'core:space:Space' as Ref<Space>,
-          project._id as Ref<Space>,
-          { $inc: { sequence: 1 } },
-          true,
-        ),
-      )) as unknown as { object?: { sequence?: number } } | { sequence?: number } | undefined
-      const seq = (incResult as any)?.object?.sequence ?? (incResult as any)?.sequence
-      if (typeof seq === 'number') {
-        number = seq
-      } else {
-        const reloaded = (await client.findOne(CLASS.Project as Ref<Class<Doc>>, {
-          _id: project._id as Ref<Doc>,
-        })) as unknown as { sequence?: number } | undefined
-        number = reloaded?.sequence ?? 0
+    if (opts.dryRun) {
+      const current = (await client.findOne(CLASS.Project as Ref<Class<Doc>>, {
+        _id: project._id as Ref<Doc>,
+      })) as unknown as { sequence?: number } | undefined
+      number = (current?.sequence ?? 0) + 1
+    } else {
+      try {
+        const incResult = (await withSpinner('Reserving issue number…', () =>
+          client.updateDoc(
+            CLASS.Project as Ref<Class<Doc>>,
+            'core:space:Space' as Ref<Space>,
+            project._id as Ref<Space>,
+            { $inc: { sequence: 1 } },
+            true,
+          ),
+        )) as unknown as { object?: { sequence?: number } } | { sequence?: number } | undefined
+        const seq = (incResult as any)?.object?.sequence ?? (incResult as any)?.sequence
+        if (typeof seq === 'number') {
+          number = seq
+        } else {
+          const reloaded = (await client.findOne(CLASS.Project as Ref<Class<Doc>>, {
+            _id: project._id as Ref<Doc>,
+          })) as unknown as { sequence?: number } | undefined
+          number = reloaded?.sequence ?? 0
+        }
+      } catch (err) {
+        throw new CliError(ExitCode.Server, `failed to reserve issue number: ${(err as Error).message}`)
       }
-    } catch (err) {
-      throw new CliError(ExitCode.Server, `failed to reserve issue number: ${(err as Error).message}`)
     }
     const identifier = `${project.identifier}-${number}`
 
@@ -757,7 +822,7 @@ export async function createIssue(opts: IssueCreateOpts): Promise<void> {
       opts.statusCategory !== undefined
         ? await resolveStatusByCategory(client, project, opts.statusCategory)
         : opts.status !== undefined
-          ? await resolveStatus(client, project, opts.status)
+          ? await resolveStatus(client, project, opts.status, opts.dryRun)
           : opinionated
             ? await (async (): Promise<Ref<Doc>> => {
                 try {
@@ -770,12 +835,12 @@ export async function createIssue(opts: IssueCreateOpts): Promise<void> {
                   // connectivity issues from the user and make the cascade
                   // appear to work when the category lookup never ran.
                   if (err instanceof CliError && err.code === ExitCode.NotFound) {
-                    return await resolveStatus(client, project, undefined)
+                    return await resolveStatus(client, project, undefined, opts.dryRun)
                   }
                   throw err
                 }
               })()
-            : await resolveStatus(client, project, opts.status)
+            : await resolveStatus(client, project, opts.status, opts.dryRun)
     const priority = await resolvePriority(client, opts.priority, {
       minimal: opts.minimal,
       dryRun: opts.dryRun,
@@ -790,17 +855,25 @@ export async function createIssue(opts: IssueCreateOpts): Promise<void> {
     const newIssueId = generateId()
     const descriptionSource = body ?? opts.description
     // Issue #9: skip the blob upload when there's no description.
-    const descriptionRef =
-      descriptionSource !== undefined && descriptionSource.length > 0
-        ? await uploadMarkup(
-            client,
-            CLASS.Issue as Ref<Class<Doc>>,
-            newIssueId,
-            'description',
-            descriptionSource,
-            'markup',
-          )
-        : ''
+    // `--dry-run` also skips it — uploading the markup writes a blob to
+    // MinIO, which is a server mutation. The preview carries the raw
+    // markup instead of a blob ref so the user still sees their body.
+    let descriptionRef: string
+    if (opts.dryRun) {
+      descriptionRef = descriptionSource ?? ''
+    } else {
+      descriptionRef =
+        descriptionSource !== undefined && descriptionSource.length > 0
+          ? await uploadMarkup(
+              client,
+              CLASS.Issue as Ref<Class<Doc>>,
+              newIssueId,
+              'description',
+              descriptionSource,
+              'markup',
+            )
+          : ''
+    }
 
     const data: Record<string, unknown> = {
       title,

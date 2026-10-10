@@ -39,17 +39,40 @@ export async function loadCredentials(): Promise<CredentialsFile> {
     return JSON.parse(raw) as CredentialsFile
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    // A corrupt credentials.json used to be fatal: the SyntaxError escaped
+    // `loadCredentials` and every subsequent command died with a raw stack
+    // trace — with no `huly logout` to recover from, the CLI was bricked
+    // until the user hand-edited the file. Quarantine it like bootstrap.json
+    // does and start clean. Credentials are a cache; re-authenticating is
+    // cheap, being stuck is not.
+    if (err instanceof SyntaxError) {
+      console.warn(
+        `warning: ${credentialsPath()} is corrupt and has been quarantined; re-authentication required`,
+      )
+      await fs.rename(credentialsPath(), `${credentialsPath()}.corrupt.${Date.now()}.bak`).catch(() => {
+        /* best effort */
+      })
+      return {}
+    }
     throw err
   }
 }
 
 export async function saveCredentials(creds: CredentialsFile): Promise<void> {
   await fs.mkdir(configDir(), { recursive: true })
-  await fs.writeFile(credentialsPath(), JSON.stringify(creds, null, 2), { mode: 0o600 })
+  // Atomic write: temp file in the same directory, apply permissions, then
+  // rename. A plain truncating write leaves unparseable JSON behind if the
+  // process is killed mid-write, or if two concurrent CLI processes race
+  // their read-modify-write in setCachedCreds/setCachedWorkspaceToken —
+  // which, per loadCredentials above, used to brick every later command.
+  // Mirrors saveBootstrap in bootstrap-cache.ts.
+  const tmpPath = `${credentialsPath()}.${process.pid}.${Date.now()}.tmp`
+  await fs.writeFile(tmpPath, JSON.stringify(creds, null, 2), { mode: 0o600 })
   // mode is only applied on file creation; harden existing files too.
-  await fs.chmod(credentialsPath(), 0o600).catch(() => {
+  await fs.chmod(tmpPath, 0o600).catch(() => {
     /* not all platforms support chmod */
   })
+  await fs.rename(tmpPath, credentialsPath())
 }
 
 export async function getCachedCreds(host: string, email: string): Promise<HostCreds[string] | undefined> {

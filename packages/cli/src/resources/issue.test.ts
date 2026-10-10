@@ -1,6 +1,8 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { Doc } from '@hcengineering/core'
 import {
+  compareStatusRank,
+  createIssue,
   findPriorityHit,
   normalizePriorityInput,
   resolvePriority,
@@ -96,6 +98,37 @@ describe('normalizePriorityInput', () => {
 
   it('passes unknown labels through unchanged so CLI-13 can name them', () => {
     expect(normalizePriorityInput('Bogus')).toBe('Bogus')
+  })
+})
+
+describe('compareStatusRank', () => {
+  // Regression: the old comparator did numeric subtraction on `rank`, but
+  // rank is a fraction-index STRING ('0|aaaaa:'). '0|aaaaa:' - '4|aaaaa:'
+  // is NaN, `toSorted` reads NaN as 0, and the sort silently became a
+  // no-op — so `firstStatus` returned whatever order findAll happened to
+  // produce and the default issue status was effectively arbitrary.
+  const withRank = (id: string, rank: string): Doc => ({ _id: id, rank }) as unknown as Doc
+
+  it('orders fraction-index rank strings numerically, not by insertion order', () => {
+    const shuffled = [
+      withRank('done', '3|aaaaa:'),
+      withRank('backlog', '0|aaaaa:'),
+      withRank('canceled', '4|aaaaa:'),
+      withRank('todo', '1|aaaaa:'),
+      withRank('in-progress', '2|aaaaa:'),
+    ]
+    const sorted = shuffled.toSorted(compareStatusRank).map((d) => d._id)
+    expect(sorted).toEqual(['backlog', 'todo', 'in-progress', 'done', 'canceled'])
+  })
+
+  it('returns a real comparator value, not NaN', () => {
+    const result = compareStatusRank(withRank('a', '0|aaaaa:'), withRank('b', '4|aaaaa:'))
+    expect(Number.isNaN(result)).toBe(false)
+    expect(result).toBeLessThan(0)
+  })
+
+  it('treats a missing rank as sorting first rather than throwing', () => {
+    expect(compareStatusRank({ _id: 'x' } as unknown as Doc, withRank('b', '4|aaaaa:'))).toBeLessThan(0)
   })
 })
 
@@ -197,6 +230,96 @@ describe('resolvePriority — explicit --priority', () => {
     // only safe when the workspace has zero priorities (CLI-13 still throws
     // otherwise so the user notices the partial migration).
     expect(client.createDoc).not.toHaveBeenCalled()
+  })
+})
+
+describe('createIssue — --dry-run must not mutate the server', () => {
+  // Regression: the dry-run guard used to sit AFTER three server writes.
+  //   1. `$inc: { sequence: 1 }` on the Project, to reserve an issue number
+  //   2. `uploadMarkup(...)` of the description, writing a blob to MinIO
+  //   3. `ensureDefaultStatuses(...)`, creating IssueStatus docs
+  // `--dry-run` is documented as "print intended tx, do not apply", and
+  // `resolvePriority` already gated its own seeding on dryRun — so the
+  // inconsistency was that issue create leaked writes while priority
+  // create did not. Every dry run silently burned issue numbers.
+  function seedWorkspace(): ReturnType<typeof fakePlatformClient> {
+    return fakePlatformClient({
+      docs: [
+        { _id: 'proj-1', _class: 'tracker:class:Project', identifier: 'TEST', name: 'Test', sequence: 41 },
+        {
+          _id: 'status-todo',
+          _class: 'tracker:class:IssueStatus',
+          ofAttribute: 'tracker:attribute:IssueStatus',
+          name: 'To do',
+          category: 'ToDo',
+          rank: '1|aaaaa:',
+        },
+        {
+          _id: 'status-backlog',
+          _class: 'tracker:class:IssueStatus',
+          ofAttribute: 'tracker:attribute:IssueStatus',
+          name: 'Backlog',
+          category: 'UnStarted',
+          rank: '0|aaaaa:',
+        },
+        { _id: 'kind-issue', _class: 'task:class:TaskType', space: 'proj-1', name: 'Issue' },
+        {
+          _id: 'prio-med',
+          _class: 'tracker:class:TypeIssuePriority',
+          label: 'Medium',
+          name: 'Medium',
+          rank: '2|a0000:',
+        },
+      ],
+      account: { uuid: 'acc-1', primarySocialId: 'social-1', email: 'me@test.local' },
+    })
+  }
+
+  const baseOpts = {
+    project: 'TEST',
+    title: 'dry run should not persist',
+    minimal: true,
+  } as const
+
+  beforeEach(() => {
+    mockClient.current = seedWorkspace()
+  })
+
+  it('does not $inc the project sequence', async () => {
+    await createIssue({ ...baseOpts, dryRun: true })
+    const seqWrites = mockClient.current!.state.updateCalls.filter((c) => '$inc' in c.ops)
+    expect(seqWrites).toEqual([])
+  })
+
+  it('does not upload the description markup to storage', async () => {
+    await createIssue({ ...baseOpts, dryRun: true, description: '<p>hello</p>' })
+    expect(mockClient.current!.uploadMarkupCalls).toEqual([])
+  })
+
+  it('does not seed default IssueStatus docs', async () => {
+    await createIssue({ ...baseOpts, dryRun: true })
+    const statusSeeds = mockClient.current!.state.createCalls.filter(
+      (c) => String(c._class) === 'tracker:class:IssueStatus',
+    )
+    expect(statusSeeds).toEqual([])
+  })
+
+  it('does not create the Issue itself', async () => {
+    await createIssue({ ...baseOpts, dryRun: true })
+    const issueCreates = mockClient.current!.state.createCalls.filter(
+      (c) => String(c._class) === 'tracker:class:Issue',
+    )
+    expect(issueCreates).toEqual([])
+  })
+
+  it('predicts the next issue number without consuming it', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    await createIssue({ ...baseOpts, dryRun: true })
+    const printed = log.mock.calls.map((c) => c.join(' ')).join('\n')
+    // sequence was 41, so the preview shows 42 — but never persisted it.
+    expect(printed).toContain('TEST-42')
+    expect(mockClient.current!.state.updateCalls.filter((c) => '$inc' in c.ops)).toEqual([])
+    log.mockRestore()
   })
 })
 

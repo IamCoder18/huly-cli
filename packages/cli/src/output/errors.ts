@@ -33,6 +33,53 @@ const codeHints: Record<number, string> = {
   429: 'hint: rate-limited; retries exhausted',
 }
 
+/**
+ * Huly platform status codes → CLI exit codes.
+ *
+ * The platform reports failures as `platform:status:*` string codes, not
+ * HTTP numbers. `AccountNotFound` in particular is what the account service
+ * returns for a wrong password or an unknown account, so it is an Auth
+ * failure, not a generic error — mapping it to `1` made credential problems
+ * indistinguishable from real crashes in shell scripts.
+ */
+const PLATFORM_STATUS_EXIT: Record<string, { exit: ExitCodeValue; hint?: string }> = {
+  'platform:status:AccountNotFound': {
+    exit: ExitCode.Auth,
+    hint: codeHints[401],
+  },
+  'platform:status:AccountNotConfirmed': {
+    exit: ExitCode.Auth,
+    hint: codeHints[401],
+  },
+  'platform:status:AccountAlreadyExists': {
+    exit: ExitCode.Conflict,
+    hint: 'hint: an account with this email already exists',
+  },
+  'platform:status:Unauthorized': { exit: ExitCode.Auth, hint: codeHints[401] },
+  'platform:status:Forbidden': { exit: ExitCode.Auth, hint: codeHints[403] },
+  'platform:status:WorkspaceNotFound': {
+    exit: ExitCode.NotFound,
+    hint: 'hint: check the ref or run `huly workspace list`',
+  },
+  'platform:status:NotFound': {
+    exit: ExitCode.NotFound,
+    hint: 'hint: check the ref or run `huly <resource> list`',
+  },
+  'platform:status:PersonNotFound': {
+    exit: ExitCode.NotFound,
+    hint: 'hint: check the ref or run `huly <resource> list`',
+  },
+  'platform:status:WorkspaceLimitReached': {
+    exit: ExitCode.Validation,
+    hint: 'hint: this account has reached its workspace limit',
+  },
+  'platform:status:BadRequest': { exit: ExitCode.Validation },
+  'platform:status:ExpiredLink': {
+    exit: ExitCode.NotFound,
+    hint: 'hint: this invite link has expired',
+  },
+}
+
 function printError(code: number, msg: string, hint?: string): void {
   const head = C.fail(`error [${code}]`) + C.muted('  ') + C.emphasis(msg)
   console.error(head)
@@ -45,8 +92,36 @@ export function handleError(err: unknown): never {
     process.exit(err.code)
   }
 
-  const anyErr = err as { code?: number | string; message?: string; cause?: unknown }
+  const anyErr = err as {
+    code?: number | string
+    message?: string
+    cause?: unknown
+    status?: { code?: string; severity?: string }
+  }
   const msg = anyErr?.message ?? String(err)
+
+  // Huly's SDK raises `PlatformError`, which carries a *string* status code
+  // (`platform:status:AccountNotFound`) rather than a numeric HTTP status.
+  // None of the PLATFORM_*/numeric branches below matched those, so every
+  // credential failure exited 1 (Generic) instead of 3 (Auth) — e.g. a wrong
+  // password surfaced `AccountNotFound` and exited 1, defeating the
+  // `case $? in 3) huly login` pattern the docs recommend. Map the platform
+  // status codes onto the documented exit-code table.
+  const platformCode = anyErr?.status?.code
+  if (platformCode !== undefined) {
+    const mapped = PLATFORM_STATUS_EXIT[platformCode]
+    if (mapped !== undefined) {
+      printError(mapped.exit, msg, mapped.hint)
+      process.exit(mapped.exit)
+    }
+  }
+  // Some errors only surface the status inside the message text
+  // ("ERROR: platform:status:AccountNotFound {}"), so match that too.
+  const inMessage = Object.entries(PLATFORM_STATUS_EXIT).find(([code]) => msg.includes(code))
+  if (inMessage !== undefined) {
+    printError(inMessage[1].exit, msg, inMessage[1].hint)
+    process.exit(inMessage[1].exit)
+  }
 
   if (anyErr?.code === 'PLATFORM_ALREADY_EXISTS' || /already exists/i.test(msg)) {
     printError(ExitCode.Conflict, msg, 'hint: resource already exists')
