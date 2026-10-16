@@ -1,9 +1,11 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
+import type { MockInstance } from 'vitest'
 import type { Doc } from '@hcengineering/core'
 import {
   compareStatusRank,
   createIssue,
   findPriorityHit,
+  getIssue,
   normalizePriorityInput,
   resolvePriority,
   seedDefaultPriorities,
@@ -230,6 +232,107 @@ describe('resolvePriority — explicit --priority', () => {
     // only safe when the workspace has zero priorities (CLI-13 still throws
     // otherwise so the user notices the partial migration).
     expect(client.createDoc).not.toHaveBeenCalled()
+  })
+})
+
+describe('getIssue — assignee lookup', () => {
+  // Regression: getIssue resolved the display label with
+  // `findOne(CLASS.Account, { _id: issue.assignee })`. Two problems:
+  //   1. `issue.assignee` holds a `contact:class:Person` _id (whose
+  //      `personUuid` is the account uuid), not a core:class:Account _id.
+  //   2. core:class:Account is not domain-mapped, so findOne THREW
+  //      `domain not found: core:class:Account` — uncaught, which aborted
+  //      the whole `issue get`. A cosmetic field broke a core command.
+  // Confirmed against a live v0.7.426 workspace.
+  function seedIssue(assignee?: string) {
+    return fakePlatformClient({
+      docs: [
+        {
+          _id: 'issue-1',
+          _class: 'tracker:class:Issue',
+          identifier: 'TSK-1',
+          title: 'probe',
+          assignee,
+          status: 'tracker:status:Todo',
+          space: 'proj-1',
+        } as never,
+        { _id: 'proj-1', _class: 'tracker:class:Project', identifier: 'TSK', name: 'Test' } as never,
+        { _id: 'person-1', _class: 'contact:class:Person', name: 'Test User' } as never,
+      ],
+    })
+  }
+
+  let log: MockInstance<(...args: unknown[]) => void>
+  beforeEach(() => {
+    log = vi.spyOn(console, 'log').mockImplementation(() => {}) as unknown as MockInstance<
+      (...args: unknown[]) => void
+    >
+  })
+  afterEach(() => vi.restoreAllMocks())
+  const printed = (): string => log.mock.calls.map((args) => args.map(String).join(' ')).join('\n')
+
+  it('renders the assignee label from the Person doc', async () => {
+    mockClient.current = seedIssue('person-1')
+    await getIssue('TSK-1')
+    const out = printed()
+    expect(out).toContain('TSK-1')
+    expect(out).toContain('Test User')
+  })
+
+  it('prefers email over name when the Person has one', async () => {
+    mockClient.current = fakePlatformClient({
+      docs: [
+        {
+          _id: 'issue-1',
+          _class: 'tracker:class:Issue',
+          identifier: 'TSK-1',
+          title: 'probe',
+          assignee: 'person-1',
+        } as never,
+        {
+          _id: 'person-1',
+          _class: 'contact:class:Person',
+          name: 'Test User',
+          email: 'user@test.local',
+        } as never,
+      ],
+    })
+    await getIssue('TSK-1')
+    expect(printed()).toContain('user@test.local')
+  })
+
+  it('does not throw when the Person class is not modelled in the client', async () => {
+    mockClient.current = seedIssue('person-1')
+    const inner = mockClient.current.findOne as unknown as (cls: string, q: unknown) => Promise<unknown>
+    mockClient.current.findOne = vi.fn(async (cls: string, q: unknown) => {
+      // Reproduce the real failure: the SDK throws for a class that is not
+      // domain-mapped in the client model.
+      if (String(cls) === 'contact:class:Person' || String(cls) === 'contact:class:Employee') {
+        throw new Error('domain not found: ' + String(cls))
+      }
+      return await inner(cls, q)
+    }) as never
+    await expect(getIssue('TSK-1')).resolves.toBeUndefined()
+    expect(printed()).toContain('TSK-1')
+  })
+
+  it('does not throw when the assignee ref points at no existing doc', async () => {
+    mockClient.current = seedIssue('ghost-id')
+    await expect(getIssue('TSK-1')).resolves.toBeUndefined()
+  })
+
+  it('does not throw when the issue has no assignee at all', async () => {
+    mockClient.current = seedIssue(undefined)
+    await expect(getIssue('TSK-1')).resolves.toBeUndefined()
+  })
+
+  it('--json skips the label lookup and still emits the raw doc', async () => {
+    mockClient.current = seedIssue('person-1')
+    await getIssue('TSK-1', { json: true })
+    const findOne = mockClient.current.findOne as unknown as { mock: { calls: unknown[][] } }
+    const queried = findOne.mock.calls.map((c) => String(c[0]))
+    expect(queried).not.toContain('contact:class:Person')
+    expect(printed()).toContain('TSK-1')
   })
 })
 

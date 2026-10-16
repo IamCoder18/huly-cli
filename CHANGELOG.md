@@ -52,6 +52,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`huly issue get` failed outright with `domain not found:
+  core:class:Account`.** The assignee display label was resolved with
+  `findOne(CLASS.Account, { _id: issue.assignee })`, which was wrong twice
+  over. `issue.assignee` holds a `contact:class:Person` `_id` (the Person's
+  `personUuid` is the account uuid), not a `core:class:Account` `_id` — every
+  other assignee path in the CLI (`resolveAssignee`, `user find`) resolves
+  through `contact:class:Person`. And `core:class:Account` is not
+  domain-mapped in the client model, so `findOne` **threw**, and because the
+  throw was uncaught it aborted the whole command: a purely cosmetic field
+  broke a core read. Verified against a live v0.7.426 workspace, where
+  `issue.get`, `--json`, and `--markdown` all returned exit 2 before the fix.
+  Now probes `contact:class:Person` then `contact:class:Employee`, matching
+  the convention already used in `todo.ts`, and collapses any failure to
+  `null` so a display label can never fail the command.
 - **`--status-category` was broken against every real workspace, silently
   disabling the ProjectToDo cascade trigger.** `resolveStatusByCategory`
   queried `IssueStatus` with `{ space: project._id }`, but `IssueStatus`

@@ -652,13 +652,35 @@ export async function getIssue(
       const p = await client.findOne(CLASS.Issue as Ref<Class<Issue>>, { _id: issue.parent as Ref<Issue> })
       parentRef = p ? String((p as Issue).identifier ?? (p as Issue).title ?? (p as Issue)._id) : null
     }
-    // Resolve assignee to email from cache
+    // Resolve assignee to a display label.
+    //
+    // `issue.assignee` holds a `contact:class:Person` _id (the Person's
+    // `personUuid` is the account uuid), NOT an `core:class:Account` _id.
+    // This used to call `findOne(CLASS.Account, …)`, which failed two ways:
+    //   1. `core:class:Account` is not domain-mapped in the client model, so
+    //      findOne threw `domain not found: core:class:Account` and aborted
+    //      the entire `issue get` — a cosmetic field broke a core command.
+    //   2. Even if the query had succeeded, an Account _id would not match
+    //      the Person _id that is actually stored in the field.
+    // Verified against a live v0.7.426 workspace: assignee resolved to the
+    // contact:class:Person doc for the account.
+    //
+    // Person first, then Employee (some workspaces model the assignee as an
+    // Employee). Any failure collapses to null — this is a display label,
+    // so it must never break the command.
     let assigneeLabel: string | null = null
     if (issue.assignee) {
-      const a = await client.findOne(CLASS.Account as Ref<Class<Doc>>, { _id: issue.assignee as Ref<Doc> })
-      if (a) {
-        const a2 = a as { email?: string; name?: string }
-        assigneeLabel = a2.email ?? a2.name ?? null
+      for (const classId of [CLASS.Person, 'contact:class:Employee']) {
+        try {
+          const a = await client.findOne(classId as Ref<Class<Doc>>, { _id: issue.assignee as Ref<Doc> })
+          if (a) {
+            const a2 = a as { email?: string; name?: string }
+            assigneeLabel = a2.email ?? a2.name ?? null
+            break
+          }
+        } catch {
+          // class not modelled in this workspace — try the next one
+        }
       }
     }
 
