@@ -264,11 +264,19 @@ describe('getIssue — assignee lookup', () => {
 
   let log: MockInstance<(...args: unknown[]) => void>
   beforeEach(() => {
+    // `shouldJson` (output/format.ts:429) returns true whenever process.env.CI
+    // is set, and the CLI auto-enables JSON under CI. Without this stub these
+    // tests assert against the rendered table locally but against raw JSON in
+    // GitHub Actions — they passed locally only because CI was unset.
+    vi.stubEnv('CI', undefined)
     log = vi.spyOn(console, 'log').mockImplementation(() => {}) as unknown as MockInstance<
       (...args: unknown[]) => void
     >
   })
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
   const printed = (): string => log.mock.calls.map((args) => args.map(String).join(' ')).join('\n')
 
   it('renders the assignee label from the Person doc', async () => {
