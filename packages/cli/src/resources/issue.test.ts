@@ -373,7 +373,7 @@ describe('createIssue — --dry-run must not mutate the server', () => {
           category: 'UnStarted',
           rank: '0|aaaaa:',
         },
-        { _id: 'kind-issue', _class: 'task:class:TaskType', space: 'proj-1', name: 'Issue' },
+        { _id: 'kind-issue', _class: 'task:class:TaskType', space: 'proj-1' as never, name: 'Issue' },
         {
           _id: 'prio-med',
           _class: 'tracker:class:TypeIssuePriority',

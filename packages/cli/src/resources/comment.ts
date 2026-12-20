@@ -1,4 +1,4 @@
-import type { Doc, Ref, Class } from '@hcengineering/core'
+import type { Doc, Ref, Space, Class } from '@hcengineering/core'
 import { CLASS } from '../transport/identifiers.js'
 import { connectCli } from '../transport/sdk.js'
 import { resolveRef, resolveRefs, invalidateIndex } from '../transport/ref-resolver.js'
@@ -49,7 +49,7 @@ export async function listComments(opts: {
     if (!issue) throw new CliError(ExitCode.NotFound, `issue ${opts.issue} not found`)
     const comments = (await client.findAll(CLASS.ChatMessage as Ref<Class<ChatMessage>>, {
       attachedTo: issueId,
-      attachedToClass: CLASS.Issue,
+      attachedToClass: CLASS.Issue as unknown as Ref<Class<Doc>>,
       collection: 'comments',
     })) as ChatMessage[]
     let r = comments
@@ -100,9 +100,9 @@ export async function addComment(opts: {
       () =>
         client.addCollection(
           CLASS.ChatMessage as Ref<Class<ChatMessage>>,
-          (issue as Doc).space as Ref<Doc>,
+          (issue as Doc).space as unknown as Ref<Space>,
           issueId,
-          CLASS.Issue,
+          CLASS.Issue as unknown as Ref<Class<Doc>>,
           'comments',
           { message: messageMarkup } as any,
         ),
@@ -138,7 +138,9 @@ export async function updateComment(
       client,
       classId: CLASS.ChatMessage as Ref<Class<Doc>>,
     })
-    const comment = await client.findOne(CLASS.ChatMessage as Ref<Class<ChatMessage>>, { _id: commentId })
+    const comment = await client.findOne(CLASS.ChatMessage as Ref<Class<ChatMessage>>, {
+      _id: commentId as unknown as Ref<ChatMessage>,
+    })
     if (!comment) throw new CliError(ExitCode.NotFound, `comment ${ref} not found`)
     // HULY-20: same inline-prosemirror conversion as addComment. Storing a
     // MarkupBlobRef string here would render as literal text in the web UI.
@@ -148,7 +150,7 @@ export async function updateComment(
       () =>
         client.updateDoc(
           CLASS.ChatMessage as Ref<Class<ChatMessage>>,
-          (comment as Doc).space as Ref<Doc>,
+          (comment as Doc).space as unknown as Ref<Space>,
           commentId as Ref<Doc>,
           { message: messageMarkup, editedOn: Date.now() } as any,
         ),
@@ -190,8 +192,8 @@ export async function deleteComments(
       try {
         await client.removeCollection(
           CLASS.ChatMessage as Ref<Class<Doc>>,
-          (comment as Doc).space as Ref<Doc>,
-          id as Ref<Doc>,
+          (comment as Doc).space as unknown as Ref<Space>,
+          id as never,
           (comment as ChatMessage).attachedTo as Ref<Doc>,
           ((comment as ChatMessage).attachedToClass ?? CLASS.Issue) as Ref<Class<Doc>>,
           (comment as ChatMessage).collection ?? 'comments',

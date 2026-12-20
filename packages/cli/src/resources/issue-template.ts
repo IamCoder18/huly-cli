@@ -28,6 +28,9 @@ type IssueTemplate = Doc & {
   description?: string
   space: Ref<Doc>
   children?: Array<Record<string, unknown>>
+  kind?: string
+  priority?: string
+  assignee?: string
 }
 
 export async function listIssueTemplates(
@@ -46,7 +49,10 @@ export async function listIssueTemplates(
     const project = await resolveProjectForCommand(client, opts.project)
     const docs = (await withSpinner(
       `Loading templates for ${project.identifier}…`,
-      () => client.findAll(CLASS.IssueTemplate as Ref<Class<IssueTemplate>>, { space: project._id }),
+      () =>
+        client.findAll(CLASS.IssueTemplate as Ref<Class<IssueTemplate>>, {
+          space: project._id as unknown as Ref<Space>,
+        }),
       opts,
     )) as IssueTemplate[]
     let r = docs

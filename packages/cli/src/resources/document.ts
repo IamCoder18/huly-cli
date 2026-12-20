@@ -132,7 +132,7 @@ async function resolveDocumentByTitle(
   space: Ref<Teamspace>,
   title: string,
 ): Promise<Document> {
-  const docs = (await client.findAll(DOCUMENT_CLASS, { space })) as Document[]
+  const docs = (await client.findAll(DOCUMENT_CLASS, { space: space as never })) as Document[]
   const lower = title.toLowerCase()
   const hits = docs.filter((d) => String(d.title ?? '').toLowerCase() === lower)
   if (hits.length === 0) {
@@ -470,7 +470,7 @@ export async function getDocument(
     // Resolve teamspace name
     let teamspaceName: string | null = null
     if (doc.space) {
-      const t = await client.findOne(TEAMSPACE_CLASS, { _id: doc.space as Ref<Doc> })
+      const t = await client.findOne(TEAMSPACE_CLASS, { _id: doc.space as Ref<Teamspace> })
       if (t) teamspaceName = String((t as Doc & { name?: string }).name ?? '')
     }
 
@@ -502,7 +502,7 @@ export async function getDocument(
       console.log()
       console.log(C.emphasis('Content'))
       console.log(C.muted('─'.repeat(20)))
-      const body = (doc.content as { text: string }).text
+      const body = (doc.content as unknown as { text: string }).text
       console.log(body.length > 500 ? body.slice(0, 500) + '…' : body)
     }
   } finally {
@@ -574,7 +574,7 @@ export async function createDocument(opts: {
     }
     const id = await withSpinner(
       `Creating document in ${teamspace.name}…`,
-      () => client.createDoc(DOCUMENT_CLASS, teamspace._id, data as any, newDocId),
+      () => client.createDoc(DOCUMENT_CLASS, teamspace._id as unknown as Ref<Space>, data as any, newDocId),
       opts,
     )
     invalidateIndex(client, DOCUMENT_CLASS)
@@ -789,7 +789,9 @@ export async function listSnapshots(
       client,
       classId: DOCUMENT_CLASS as Ref<Class<Doc>>,
     })
-    const snapshots = (await client.findAll(SNAPSHOT_CLASS, { parent: id as Ref<Doc> })) as DocumentSnapshot[]
+    const snapshots = (await client.findAll(SNAPSHOT_CLASS, {
+      parent: id as unknown as Ref<Document>,
+    })) as DocumentSnapshot[]
     let r = snapshots
     if (opts.offset && opts.offset > 0) r = r.slice(opts.offset)
     if (opts.limit && opts.limit > 0) r = r.slice(0, opts.limit)
@@ -884,7 +886,7 @@ export async function getSnapshot(
       ['ID', C.emphasis(String(snap._id))],
       ['Document', String(snap.parent ?? '—')],
       ['Author', String(snap.createdBy ?? '—')],
-      ['Content-type', String(snap.content?.type ?? '—')],
+      ['Content-type', String((snap.content as unknown as { type?: string } | undefined)?.type ?? '—')],
       ['Size', C.muted(`${String(snap.content ?? '').length} chars`)],
       [
         'Created',

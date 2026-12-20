@@ -150,7 +150,7 @@ export async function logTime(opts: {
           CLASS.TimeSpendReport as Ref<Class<TimeSpendReport>>,
           (issue as Doc).space as Ref<Space>,
           issueId,
-          CLASS.Issue,
+          CLASS.Issue as never,
           'reports',
           data as any,
         ),
@@ -197,10 +197,10 @@ export async function deleteTimeEntries(
       try {
         await client.removeCollection(
           CLASS.TimeSpendReport as Ref<Class<Doc>>,
-          (entry as Doc).space as Ref<Doc>,
-          id as Ref<Doc>,
+          (entry as Doc).space as unknown as Ref<Space>,
+          id as never,
           (entry as TimeSpendReport).attachedTo as Ref<Doc>,
-          CLASS.Issue,
+          CLASS.Issue as never,
           (entry as TimeSpendReport).collection ?? 'reports',
         )
         deleted++
@@ -253,7 +253,7 @@ async function findCurrentTimer(
 ): Promise<IssueTimer | undefined> {
   const account = await client.getAccount()
   return (await client.findOne(CLASS.IssueTimer as Ref<Class<IssueTimer>>, {
-    _id: account.uuid as Ref<IssueTimer>,
+    _id: account.uuid as unknown as Ref<IssueTimer>,
   })) as IssueTimer | undefined
 }
 
@@ -314,7 +314,7 @@ export async function startTimer(opts: StartTimerOpts = {}): Promise<void> {
           CLASS.IssueTimer as Ref<Class<IssueTimer>>,
           (personalSpace as Doc)._id as Ref<Space>,
           data as never,
-          account.uuid as Ref<IssueTimer>,
+          account.uuid as unknown as Ref<IssueTimer>,
         ),
       opts,
     )
@@ -408,7 +408,7 @@ export async function stopTimer(opts: StopTimerOpts = {}): Promise<void> {
             CLASS.TimeSpendReport as Ref<Class<TimeSpendReport>>,
             (issue as Doc).space as Ref<Space>,
             timer.issueId,
-            CLASS.Issue,
+            CLASS.Issue as never,
             'reports',
             data as never,
             timer.reportId as Ref<TimeSpendReport>,

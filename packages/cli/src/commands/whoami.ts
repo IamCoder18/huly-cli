@@ -27,7 +27,7 @@ export async function whoamiCommand(
 
   const ac = await withSpinner('Loading account…', () => accountClient(url, token))
   const socialIds = await ac.getSocialIds(false)
-  const primary = socialIds.find((s) => s.isPrimary) ?? socialIds[0]
+  const primary = socialIds.find((s) => (s as { isPrimary?: boolean }).isPrimary) ?? socialIds[0]
   const workspaces = await withSpinner('Fetching workspaces…', () => ac.getUserWorkspaces())
 
   const result = {

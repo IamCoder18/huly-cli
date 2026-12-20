@@ -134,6 +134,22 @@ README. The CLI lives in `packages/cli/` and is published as
 publish-fix commits (`fix: copy monorepo README into package before
 publish`, etc.) if you need to bump the README on npm.
 
+Publish via the staging script, **not** plain `npm publish` in
+`packages/cli/`:
+
+```bash
+pnpm build
+bash scripts/publish.sh --publish
+```
+
+The `@hcengineering/*` SDK is vendored from source (see
+`scripts/vendor-sdk.sh` and `docs/reference/platform-0.7.445-update-findings.md`).
+`publish.sh` stages the package inside the repo, installs it with npm so
+the vendored tarballs from `vendor/` become real `node_modules`
+directories, and packs with `bundledDependencies` so consumers get the
+vendored SDK. Plain `npm publish` from `packages/cli/` crashes: npm's
+packer cannot bundle over pnpm's symlinked store.
+
 ## License
 
 This project follows the upstream Huly platform license. Attribution

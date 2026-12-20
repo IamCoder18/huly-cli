@@ -648,7 +648,7 @@ export async function getIssue(
     let projectName: string | null = null
     if (issue.space) {
       const p = await client.findOne(CLASS.Project as Ref<Class<Project>>, {
-        _id: issue.space as Ref<Project>,
+        _id: issue.space as unknown as Ref<Project>,
       })
       projectName = p ? String((p as Project).identifier ?? (p as Project).name ?? '') : null
     }
@@ -818,8 +818,8 @@ export async function createIssue(opts: IssueCreateOpts): Promise<void> {
           client.updateDoc(
             CLASS.Project as Ref<Class<Doc>>,
             'core:space:Space' as Ref<Space>,
-            project._id as Ref<Space>,
-            { $inc: { sequence: 1 } },
+            project._id as unknown as Ref<Space>,
+            { $inc: { sequence: 1 } } as never,
             true,
           ),
         )) as unknown as { object?: { sequence?: number } } | { sequence?: number } | undefined
@@ -946,7 +946,7 @@ export async function createIssue(opts: IssueCreateOpts): Promise<void> {
       // issues view (the UI filters out issues whose `kind` doesn't match
       // any defined TaskType in the project).
       const taskTypes = (await client.findAll(CLASS.TaskType as Ref<Class<Doc>>, {
-        space: project._id,
+        space: project._id as unknown as Ref<Space>,
       })) as Array<Doc & { _id: Ref<Doc> }>
       let defaultKind: Ref<Doc> | undefined = taskTypes[0]?._id
       if (defaultKind === undefined) {
@@ -1054,8 +1054,8 @@ export async function createIssue(opts: IssueCreateOpts): Promise<void> {
         await client.updateDoc(
           CLASS.Project as Ref<Class<Doc>>,
           'core:space:Space' as Ref<Space>,
-          project._id as Ref<Space>,
-          { $inc: { sequence: -1 } },
+          project._id as unknown as Ref<Space>,
+          { $inc: { sequence: -1 } } as never,
         )
       } catch (rollbackErr) {
         console.error(`warning: $inc rollback failed: ${(rollbackErr as Error).message}`)
@@ -1126,7 +1126,7 @@ export async function createIssue(opts: IssueCreateOpts): Promise<void> {
         // decrement it here so the consumed number is reserved for retried
         // titles (which must be considered distinct, future issues).
         const existing = (await client.findAll(CLASS.Issue as Ref<Class<Issue>>, {
-          space: project._id,
+          space: project._id as unknown as Ref<Space>,
           title,
         })) as Issue[]
         if (existing.length > 0) {
@@ -1220,7 +1220,7 @@ export async function updateIssue(
     if (!issue) throw new CliError(ExitCode.NotFound, `issue ${ref} not found`)
 
     const project = await client.findOne(CLASS.Project as Ref<Class<Project>>, {
-      _id: issue.space as Ref<Project>,
+      _id: issue.space as unknown as Ref<Project>,
     })
     if (!project) throw new CliError(ExitCode.NotFound, 'project space not found')
 
@@ -1448,7 +1448,7 @@ export async function addIssueLabel(
           'tags:class:TagReference' as Ref<Class<Doc>>,
           issue.space as Ref<Space>,
           issue._id,
-          CLASS.Issue,
+          CLASS.Issue as never,
           'labels',
           { tag: tagId, title: labelName, color: 0 } as any,
         ),
@@ -1486,9 +1486,9 @@ export async function removeIssueLabel(
       await client.removeCollection(
         tagRefClass,
         issue.space as Ref<Space>,
-        r._id,
+        r._id as never,
         issue._id,
-        CLASS.Issue,
+        CLASS.Issue as never,
         'labels',
       )
     }
@@ -1821,7 +1821,7 @@ export async function relatedTargets(
   try {
     const project = await resolveProject(client, opts.project)
     const targets = (await client.findAll(CLASS.RelatedIssueTarget as Ref<Class<Doc>>, {
-      space: project._id,
+      space: project._id as unknown as Ref<Space>,
     })) as Doc[]
     if (shouldJson({ json: opts.json, ci: opts.ci })) {
       json(targets)

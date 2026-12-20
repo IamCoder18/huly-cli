@@ -26,13 +26,13 @@ export async function getUser(opts: GlobalOpts & { ref?: string } = {}): Promise
   // workspace-scoped token; getPersonInfo requires higher permissions.
   const ac = await connectAccountCli({ url: opts.url })
   const socialIds = await withSpinner('Loading account…', () => ac.getSocialIds(false), opts)
-  const primary = socialIds.find((s: { isPrimary?: boolean }) => s.isPrimary) ?? socialIds[0]
+  const primary = socialIds.find((s) => (s as unknown as { isPrimary?: boolean }).isPrimary) ?? socialIds[0]
   const person = await withSpinner('Fetching person…', () => ac.getPerson(), opts)
   if (shouldJson({ json: opts.json, ci: opts.ci })) {
     json(person)
     return
   }
-  const p = person as Record<string, unknown>
+  const p = person as unknown as Record<string, unknown>
   kv([
     ['Name', [p.firstName, p.lastName].filter(Boolean).join(' ') || (p.name as string | undefined) || '—'],
     ['Email', primary?.value ?? '—'],

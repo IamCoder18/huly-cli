@@ -42,12 +42,12 @@
     "postpublish": "node -e \"require('fs').rmSync('./README.md',{force:true}); require('fs').rmSync('./LICENSE',{force:true})\""
   },
   "dependencies": {
-    "@hcengineering/account-client": "^0.7.423",
-    "@hcengineering/api-client": "^0.7.423",
-    "@hcengineering/core": "^0.7.423",
-    "@hcengineering/text": "^0.7.423",
-    "@hcengineering/text-core": "^0.7.423",
-    "@hcengineering/text-markdown": "^0.7.423",
+    "@hcengineering/account-client": "^0.7.25",
+    "@hcengineering/api-client": "^0.7.19",
+    "@hcengineering/core": "^0.7.26",
+    "@hcengineering/text": "^0.7.19",
+    "@hcengineering/text-core": "^0.7.19",
+    "@hcengineering/text-markdown": "^0.7.21",
     "chalk": "^5.3.0",
     "cli-table3": "^0.6.5",
     "commander": "^15.0.0",
@@ -63,6 +63,22 @@
     "typescript": "^6.0.3",
     "vitest": "^4.1.10"
   },
+  "bundledDependencies": [
+    "@hcengineering/account-client",
+    "@hcengineering/analytics",
+    "@hcengineering/api-client",
+    "@hcengineering/client",
+    "@hcengineering/client-resources",
+    "@hcengineering/collaborator-client",
+    "@hcengineering/core",
+    "@hcengineering/measurements",
+    "@hcengineering/platform",
+    "@hcengineering/rpc",
+    "@hcengineering/text",
+    "@hcengineering/text-core",
+    "@hcengineering/text-html",
+    "@hcengineering/text-markdown"
+  ],
   "engines": {
     "node": ">=22.13"
   }

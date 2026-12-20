@@ -71,7 +71,7 @@ async function resolvePersonIds(
   // Accept `me` and the current account's email as a fallback to the
   // account UUID, since many tests / small workspaces are single-user.
   const myEmail = (account as any).email as string | undefined
-  const myPersonFallback: Ref<Doc> = account.uuid as Ref<Doc>
+  const myPersonFallback: Ref<Doc> = account.uuid as unknown as Ref<Doc>
   const ids: Ref<Doc>[] = []
   for (const e of emails) {
     if (e === 'me' || (myEmail && e.toLowerCase() === myEmail.toLowerCase())) {
@@ -261,7 +261,7 @@ export async function createApproval(opts: CreateApprovalOpts): Promise<void> {
       () =>
         client.addCollection(
           REQUEST_CLASS,
-          (target as Doc).space as Ref<Doc>,
+          (target as Doc).space as unknown as Ref<Space>,
           aId,
           aClass,
           'requests',
@@ -308,7 +308,7 @@ export async function commentOnApproval(opts: CommentOpts): Promise<void> {
       () =>
         client.addCollection(
           'chunter:class:ChatMessage' as Ref<Class<Doc>>,
-          doc.space as Ref<Doc>,
+          doc.space as unknown as Ref<Space>,
           id,
           REQUEST_CLASS,
           'comments',
@@ -345,8 +345,10 @@ export async function approveRequest(opts: ApproveOpts): Promise<void> {
     // account.uuid so empty-filter serialization doesn't accidentally match
     // some other account's Person.
     const me =
-      account.person !== undefined
-        ? await client.findOne(PERSON_CLASS, { _id: account.person as unknown as Ref<Doc> })
+      (account as unknown as { person?: string }).person !== undefined
+        ? await client.findOne(PERSON_CLASS, {
+            _id: (account as unknown as { person?: string }).person as never,
+          })
         : null
     const approverId = (me?._id ?? account.uuid) as Ref<Doc>
     // The trigger auto-completes when requiredApprovesCount is reached.
@@ -357,7 +359,7 @@ export async function approveRequest(opts: ApproveOpts): Promise<void> {
         client.updateCollection(
           REQUEST_CLASS,
           doc.space as unknown as Ref<Space>,
-          id as Ref<Doc>,
+          id as never,
           doc.attachedTo,
           doc.attachedToClass,
           'requests',
@@ -368,7 +370,7 @@ export async function approveRequest(opts: ApproveOpts): Promise<void> {
     if (opts.comment) {
       await client.addCollection(
         'chunter:class:ChatMessage' as Ref<Class<Doc>>,
-        doc.space as Ref<Doc>,
+        doc.space as unknown as Ref<Space>,
         id,
         REQUEST_CLASS,
         'comments',
@@ -400,8 +402,10 @@ export async function rejectRequest(opts: RejectOpts): Promise<void> {
       throw new CliError(ExitCode.Validation, `request is ${doc.status}, not Active`)
     const account = await client.getAccount()
     const me =
-      account.person !== undefined
-        ? await client.findOne(PERSON_CLASS, { _id: account.person as unknown as Ref<Doc> })
+      (account as unknown as { person?: string }).person !== undefined
+        ? await client.findOne(PERSON_CLASS, {
+            _id: (account as unknown as { person?: string }).person as never,
+          })
         : null
     const rejecterId = (me?._id ?? account.uuid) as Ref<Doc>
     const ops: Record<string, unknown> = {
@@ -415,7 +419,7 @@ export async function rejectRequest(opts: RejectOpts): Promise<void> {
         client.updateCollection(
           REQUEST_CLASS,
           doc.space as unknown as Ref<Space>,
-          id as Ref<Doc>,
+          id as never,
           doc.attachedTo,
           doc.attachedToClass,
           'requests',
@@ -425,7 +429,7 @@ export async function rejectRequest(opts: RejectOpts): Promise<void> {
     )
     await client.addCollection(
       'chunter:class:ChatMessage' as Ref<Class<Doc>>,
-      doc.space as Ref<Doc>,
+      doc.space as unknown as Ref<Space>,
       id,
       REQUEST_CLASS,
       'comments',
@@ -451,7 +455,7 @@ export async function cancelRequest(
     // `[undefined].includes(...)` can't fire and requesters from any
     // identity shape match consistently.
     const requesterIds = (doc.requested ?? []).map((r) => String(r))
-    const meId = String(currentUserId(account as { person?: Ref<Doc>; uuid: Ref<Doc> }))
+    const meId = String(currentUserId(account as unknown as { person?: Ref<Doc>; uuid: Ref<Doc> }))
     if (!requesterIds.includes(meId)) {
       throw new CliError(ExitCode.Auth, 'only requesters can cancel')
     }
@@ -462,7 +466,7 @@ export async function cancelRequest(
         client.updateCollection(
           REQUEST_CLASS,
           doc.space as unknown as Ref<Space>,
-          id as Ref<Doc>,
+          id as never,
           doc.attachedTo,
           doc.attachedToClass,
           'requests',
@@ -500,8 +504,8 @@ export async function deleteApprovals(
         // the 'requests' collection tuple on the attachedTo doc.
         await client.removeCollection(
           REQUEST_CLASS,
-          doc.space as Ref<Doc>,
-          id as Ref<Doc>,
+          doc.space as unknown as Ref<Space>,
+          id as never,
           doc.attachedTo,
           doc.attachedToClass,
           'requests',

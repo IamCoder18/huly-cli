@@ -9,9 +9,11 @@ import { CliError, ExitCode } from '../output/errors.js'
 import { htmlToMarkup, prependMarkup } from './_helpers.js'
 import { createIssue } from './issue.js'
 import { readEnv } from '../auth/env.js'
-import textCorePkg from '@hcengineering/text-core'
+import textCorePkg, { type MarkupNode } from '@hcengineering/text-core'
 
-const { markupToJSON, jsonToMarkup } = textCorePkg
+// Default-import + destructure: see the note in _helpers.ts on why ESM
+// named imports fail against the vendored CJS builds at runtime.
+const { markupToJSON, jsonToMarkup } = textCorePkg as typeof import('@hcengineering/text-core')
 
 type Channel = Doc & {
   name: string
@@ -118,7 +120,7 @@ async function resolvePersonId(
           .catch(() => undefined)
         if (socialId !== undefined) {
           const person = await accountClient.findPersonBySocialId(socialId, true).catch(() => undefined)
-          if (person !== undefined) return person as Ref<Doc>
+          if (person !== undefined) return person as unknown as Ref<Doc>
         }
       }
       // If the caller passed a raw UUID (36-char hex), use it directly.
@@ -226,7 +228,7 @@ export async function createChannel(opts: {
     if (opts.members && opts.members.length > 0) {
       for (const m of opts.members) memberIds.push(await resolvePersonId(m, client))
     }
-    memberIds.unshift(account.uuid as Ref<Doc>)
+    memberIds.unshift(account.uuid as unknown as Ref<Doc>)
     const data: Record<string, unknown> = {
       name: opts.name,
       description: opts.description ?? '',
@@ -399,7 +401,9 @@ export async function joinChannel(
   try {
     const account = await client.getAccount()
     const channel = await resolveChannel(client, ref)
-    const memberId = opts.member ? await resolvePersonId(opts.member, client) : (account.uuid as Ref<Doc>)
+    const memberId = opts.member
+      ? await resolvePersonId(opts.member, client)
+      : (account.uuid as unknown as Ref<Doc>)
     if (channel.members?.includes(memberId)) {
       console.log('(already a member)')
       return
@@ -427,7 +431,9 @@ export async function leaveChannel(
   try {
     const account = await client.getAccount()
     const channel = await resolveChannel(client, ref)
-    const memberId = opts.member ? await resolvePersonId(opts.member, client) : (account.uuid as Ref<Doc>)
+    const memberId = opts.member
+      ? await resolvePersonId(opts.member, client)
+      : (account.uuid as unknown as Ref<Doc>)
     if (!channel.members?.includes(memberId)) {
       console.log('(not a member)')
       return
@@ -918,7 +924,7 @@ export async function listDms(
     table(r as unknown as Record<string, unknown>[], [
       { key: 'name', header: 'NAME' },
       { key: 'description', header: 'DESCRIPTION' },
-      { key: '_id', header: '_ID', format: (r) => String((r as DirectMessage)._id).slice(-12) },
+      { key: '_id', header: '_ID', format: (r) => String((r as unknown as DirectMessage)._id).slice(-12) },
     ])
   } finally {
     await client.close()
@@ -947,7 +953,7 @@ export async function createDm(opts: {
       for (const m of opts.members)
         memberIds.push(await resolvePersonId(m, client, { url: opts.url, workspace: opts.workspace }))
     }
-    memberIds.unshift(account.uuid as Ref<Doc>)
+    memberIds.unshift(account.uuid as unknown as Ref<Doc>)
     const data: Record<string, unknown> = {
       name: '',
       description: '',

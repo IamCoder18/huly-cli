@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { PlatformClient } from '@hcengineering/api-client'
+import type { Class, Doc, Ref } from '@hcengineering/core'
 import { CLASS, SPACE } from '../transport/identifiers.js'
 import { loadBootstrap, markBootstrapped } from './bootstrap-cache.js'
 import { normalizeHost } from './cache.js'
@@ -248,7 +249,12 @@ async function bootstrapFromAccount(
 
   // 1. Find or create the workspace-local Person doc.
   let personId: string | undefined = (
-    await args.client.findOne<{ _id: string }>(CLASS.Person, { personUuid: account.uuid })
+    (await args.client.findOne(
+      CLASS.Person as unknown as Ref<Class<Doc>>,
+      {
+        personUuid: account.uuid,
+      } as never,
+    )) as unknown as { _id: string } | undefined
   )?._id
 
   if (personId === undefined) {
@@ -259,9 +265,12 @@ async function bootstrapFromAccount(
     // the account's social id refs, then pick the first attachedTo.
     const socialIdRefs = Array.isArray(account.socialIds) ? account.socialIds : []
     if (socialIdRefs.length > 0) {
-      const foundSids = await args.client.findAll<{ attachedTo?: string }>(CLASS.SocialIdentity, {
-        _id: { $in: socialIdRefs },
-      })
+      const foundSids = (await args.client.findAll(
+        CLASS.SocialIdentity as unknown as Ref<Class<Doc>>,
+        {
+          _id: { $in: socialIdRefs },
+        } as never,
+      )) as unknown as Array<{ attachedTo?: string }>
       const found = foundSids.find((s) => s.attachedTo !== undefined)
       if (found?.attachedTo !== undefined) {
         personId = found.attachedTo
@@ -286,7 +295,12 @@ async function bootstrapFromAccount(
     )
   } else {
     // If we recovered via attachedTo, ensure personUuid is set.
-    const existing = await args.client.findOne<{ personUuid?: string }>(CLASS.Person, { _id: personId })
+    const existing = (await args.client.findOne(
+      CLASS.Person as unknown as Ref<Class<Doc>>,
+      {
+        _id: personId,
+      } as never,
+    )) as unknown as { personUuid?: string } | undefined
     if (existing?.personUuid === undefined) {
       await tx(
         txFactory.createTxUpdateDoc(CLASS.Person, SPACE.Contacts, personId, {
@@ -303,9 +317,12 @@ async function bootstrapFromAccount(
   // with an empty socialIds collection.
   if (fullSocialIds.length > 0) {
     const fullSidsIds = fullSocialIds.map((s) => s._id)
-    const existingSids = await args.client.findAll<{ _id: string }>(CLASS.SocialIdentity, {
-      _id: { $in: fullSidsIds },
-    })
+    const existingSids = (await args.client.findAll(
+      CLASS.SocialIdentity as unknown as Ref<Class<Doc>>,
+      {
+        _id: { $in: fullSidsIds },
+      } as never,
+    )) as unknown as Array<{ _id: string }>
     const existingSet = new Set(existingSids.map((s) => s._id))
     for (const sid of fullSocialIds) {
       if (existingSet.has(sid._id)) continue
@@ -340,9 +357,12 @@ async function bootstrapFromAccount(
   // a promotion/demotion between User/Guest must propagate so that
   // role-gated UI features (auto-join for guests, etc.) stay correct.
   const employeeRole = employeeRoleFor(account.role)
-  const employee = await args.client.findOne<{ active?: boolean; role?: string }>(CLASS.Employee, {
-    _id: personId,
-  })
+  const employee = (await args.client.findOne(
+    CLASS.Employee as unknown as Ref<Class<Doc>>,
+    {
+      _id: personId,
+    } as never,
+  )) as unknown as { active?: boolean; role?: string } | undefined
   const isFreshEmployee = employee !== undefined && employee.active === true && employee.role === employeeRole
   if (!isFreshEmployee) {
     await tx(

@@ -1,6 +1,5 @@
 import type { PlatformClient } from '@hcengineering/api-client'
 import type { Doc, Ref, Space, Class, Data, WithLookup } from '@hcengineering/core'
-import type { PlatformClientWithMarkup } from '../types/markup-operations.js'
 import { shouldJson, json } from '../output/format.js'
 import { withSpinner } from '../output/progress.js'
 
@@ -28,7 +27,7 @@ export async function listDocs<T extends Doc>(
   opts: ListOpts = {},
 ): Promise<T[]> {
   const result = await withSpinner(`Listing ${classId.split(':')[1] ?? classId}…`, () =>
-    client.findAll(classId, query),
+    client.findAll(classId, query as never),
   )
   let docs = result as unknown as T[]
 
@@ -49,7 +48,7 @@ export async function getDoc<T extends Doc>(
   space: Ref<Space>,
   opts: { json?: boolean; ci?: boolean } = {},
 ): Promise<WithLookup<T> | undefined> {
-  const doc = await withSpinner('Fetching…', () => client.findOne(classId, { _id: objectId }))
+  const doc = await withSpinner('Fetching…', () => client.findOne(classId, { _id: objectId } as never))
   if (!doc) return undefined
   if (shouldJson(opts)) json(doc)
   return doc
@@ -73,25 +72,9 @@ export async function deleteDoc<T extends Doc>(
   const markupAttrs = await getCollaborativeAttrs(client, classId)
   for (const attr of markupAttrs) {
     try {
-      const collabId = {
-        objectClass: classId as Ref<Class<Doc>>,
-        objectId: objectId as Ref<Doc>,
-        objectAttr: attr,
-      }
-      const ops = (client as unknown as PlatformClientWithMarkup).markup
       const emptyDoc = '{"type":"doc","content":[{"type":"paragraph"}]}'
-      // Prefer the public MarkupOperations.updateMarkup on newer SDKs;
-      // fall back to the collaborator hack on the pinned 0.7.423 SDK.
-      if (typeof ops?.updateMarkup === 'function') {
-        await ops.updateMarkup(
-          collabId.objectClass,
-          collabId.objectId,
-          collabId.objectAttr,
-          emptyDoc,
-          'markup',
-        )
-      } else if (ops?.collaborator?.updateMarkup !== undefined) {
-        await ops.collaborator.updateMarkup(collabId, emptyDoc)
+      if (typeof client.updateMarkup === 'function') {
+        await client.updateMarkup(classId as Ref<Class<Doc>>, objectId as Ref<Doc>, attr, emptyDoc, 'markup')
       }
     } catch {
       // best-effort; failures here don't block the delete

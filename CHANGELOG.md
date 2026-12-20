@@ -27,6 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   wrong space (`chunter:space:Chunter` → `core:space:Space`), which made
   their messages invisible.
 
+- **Platform s0.7.445 SDK parity (Stage 2).** The pinned `0.7.423` SDK is
+  replaced by source-built `@hcengineering/*` tarballs from
+  `Platform-Collective/platform@s0.7.445` (vendored in `vendor/`, rebuilt by
+  `scripts/vendor-sdk.sh`, shipped via `scripts/publish.sh` staging).
+  Type shims deleted; code uses the real SDK types, exported
+  `NodeWebSocketFactory`, typed `getLoginCapabilities()`, and the public
+  `PlatformClient` markup surface. The Stage 1 `callout`/`gif` read shim is
+  removed — the vendored serializer round-trips both natively.
+
 
 - **`huly issue create` / `issue update` auto-seed the 5 platform `TypeIssuePriority`
   records (HULY-7).** When the workspace has zero `tracker:class:TypeIssuePriority`

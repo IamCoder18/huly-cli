@@ -85,10 +85,8 @@ export interface FakePlatformClient {
     content: string
     kind: string
   }>
-  markup: {
-    uploadMarkup: AnyFn
-    collaborator: { updateMarkup: AnyFn }
-  }
+  uploadMarkup: AnyFn
+  updateMarkup: AnyFn
   connection: { findAll: AnyFn }
 }
 
@@ -181,7 +179,7 @@ export function fakePlatformClient(options: FakePlatformOptions = {}): FakePlatf
       if (rec._class !== undefined && rec._class !== clsStr) return false
       return matchesQuery(rec, query)
     })
-    return match ? ({ ...match } as Doc) : undefined
+    return match ? ({ ...match } as unknown as Doc) : undefined
   })
 
   let createSeq = 0
@@ -311,7 +309,7 @@ export function fakePlatformClient(options: FakePlatformOptions = {}): FakePlatf
       return `blob:${String(objectId)}:${objectAttr}`
     },
   )
-  const collaboratorUpdate = vi.fn(async () => {})
+  const updateMarkupMock = vi.fn(async () => {})
   const close = vi.fn(async () => {})
 
   const tx = vi.fn(async (txOps: unknown) => {
@@ -341,10 +339,8 @@ export function fakePlatformClient(options: FakePlatformOptions = {}): FakePlatf
     close,
     tx,
     uploadMarkupCalls,
-    markup: {
-      uploadMarkup: uploadMarkupMock,
-      collaborator: { updateMarkup: collaboratorUpdate },
-    },
+    uploadMarkup: uploadMarkupMock,
+    updateMarkup: updateMarkupMock,
     connection: { findAll: connectionFindAll },
   }
 

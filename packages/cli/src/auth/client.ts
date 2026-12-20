@@ -1,4 +1,4 @@
-import pkg from '@hcengineering/api-client'
+import apiClientPkg from '@hcengineering/api-client'
 import accountPkg from '@hcengineering/account-client'
 import type { PlatformClient, ConnectOptions } from '@hcengineering/api-client'
 import type { AccountClient } from '@hcengineering/account-client'
@@ -16,15 +16,16 @@ import { CliError, ExitCode } from '../output/errors.js'
 const require = createRequire(import.meta.url)
 const wsModule = require('ws') as typeof import('ws')
 
-// `NodeWebSocketFactory` lives in `@hcengineering/api-client/lib/socket/node.js`
-// but the package's `exports` field does not expose it. We recreate the small
-// shim inline so we don't need to bypass the exports map.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type AnyClientSocket = any
-const NodeWebSocketFactory = (url: string): AnyClientSocket => {
-  const wsOpts = insecureTLS() ? { rejectUnauthorized: false } : {}
-  const ws = new wsModule.WebSocket(url, wsOpts)
-  const client: AnyClientSocket = {
+// The vendored SDK (s0.7.445) exports `NodeWebSocketFactory` publicly, so
+// the default path uses it directly. Only the insecure-TLS variant (which
+// upstream's factory cannot express — it passes no TLS options to `ws`)
+// stays local: it mirrors the upstream factory body plus
+// `rejectUnauthorized: false` when HULY_INSECURE_TLS=1.
+type ClientSocketFactory = NonNullable<ConnectOptions['socketFactory']>
+type ClientSocket = ReturnType<ClientSocketFactory>
+const insecureNodeWebSocketFactory: ClientSocketFactory = (url: string): ClientSocket => {
+  const ws = new wsModule.WebSocket(url, { rejectUnauthorized: false })
+  const client: ClientSocket = {
     get readyState(): number {
       return ws.readyState
     },
@@ -34,6 +35,7 @@ const NodeWebSocketFactory = (url: string): AnyClientSocket => {
           ws.send(buffer)
         })
       } else {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         ws.send(data as any)
       }
     },
@@ -41,42 +43,57 @@ const NodeWebSocketFactory = (url: string): AnyClientSocket => {
       ws.close(code)
     },
   }
-  ws.on('message', (data: any) => {
+  ws.on('message', (data) => {
     if (client.onmessage != null) {
-      let eventData: string | ArrayBuffer | SharedArrayBuffer = data
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let eventData: string | ArrayBuffer | SharedArrayBuffer = data as any
       if (typeof Buffer !== 'undefined' && data instanceof Buffer) {
         eventData = new Uint8Array(data).buffer
       }
-      const event = { data: eventData, type: 'message', target: client }
+      const event = { data: eventData, type: 'message', target: client } as unknown as MessageEvent
       client.onmessage(event)
     }
   })
-  ws.on('close', (code: number, _reason: string) => {
+  ws.on('close', (code: number) => {
     if (client.onclose != null) {
-      const evt = { code, reason: '', wasClean: code === 1000, type: 'close', target: client }
+      const evt = {
+        code,
+        reason: '',
+        wasClean: code === 1000,
+        type: 'close',
+        target: client,
+      } as unknown as CloseEvent
       client.onclose(evt)
     }
   })
   ws.on('open', () => {
     if (client.onopen != null) {
-      const evt = { type: 'open', target: client }
+      const evt = { type: 'open', target: client } as unknown as Event
       client.onopen(evt)
     }
   })
   ws.on('error', (err: Error) => {
     if (client.onerror != null) {
-      const evt = { type: 'error', target: client, error: err }
+      const evt = { type: 'error', target: client, error: err } as unknown as Event
       client.onerror(evt)
     }
   })
   return client
 }
 
+function socketFactory(): ClientSocketFactory {
+  return insecureTLS() ? insecureNodeWebSocketFactory : sdkNodeWebSocketFactory
+}
+
 // Polyfills for `window` / `WebSocket` are installed in src/index.ts before
 // the SDK is loaded; no need to repeat here.
 
-const { connect } = pkg
-const { getClient } = accountPkg
+// Default-import + destructure: the vendored CJS builds re-export via
+// esbuild helpers that Node's cjs-module-lexer cannot see, so ESM named
+// imports fail at runtime. Namespace casts keep the real SDK types.
+const { connect, NodeWebSocketFactory: sdkNodeWebSocketFactory } =
+  apiClientPkg as typeof import('@hcengineering/api-client')
+const { getClient } = accountPkg as typeof import('@hcengineering/account-client')
 
 export type { AccountClient, PlatformClient }
 
@@ -116,25 +133,18 @@ export interface LoginCapabilities {
 
 /**
  * Fetch server login/signup policy via the `getLoginCapabilities` account
- * RPC (added server-side in s0.7.445; the pinned 0.7.423 `AccountClient`
- * type does not expose it, so this goes through the raw `rpc` surface).
- * Returns `undefined` when the server/SDK does not support the RPC, so
- * callers can treat "unknown" as "no preflight" instead of failing.
+ * RPC (added server-side in s0.7.445 and typed on the vendored
+ * `AccountClient`). Returns `undefined` when the server does not support
+ * the RPC, so callers can treat "unknown" as "no preflight" instead of
+ * failing.
  */
 export async function getLoginCapabilities(
   url: string,
   token?: string,
 ): Promise<LoginCapabilities | undefined> {
   try {
-    const c = (await accountClient(url, token)) as unknown as {
-      rpc?: (req: { method: string; params: Record<string, unknown> }) => Promise<unknown>
-      _rpc?: (req: { method: string; params: Record<string, unknown> }) => Promise<unknown>
-    }
-    const rpc = c.rpc ?? (typeof c._rpc === 'function' ? c._rpc.bind(c) : undefined)
-    if (rpc === undefined) return undefined
-    const res = (await rpc({ method: 'getLoginCapabilities', params: {} })) as
-      | (LoginCapabilities & Record<string, unknown>)
-      | undefined
+    const c = await accountClient(url, token)
+    const res = await c.getLoginCapabilities()
     if (res === undefined || res === null || typeof res !== 'object') return undefined
     return {
       signUpEnabled: res.signUpEnabled,
@@ -340,8 +350,8 @@ export async function connectPlatform(opts: ConnectArgs): Promise<PlatformClient
   }
 
   const connectOpts: ConnectOptions = token
-    ? { token, workspace, socketFactory: NodeWebSocketFactory }
-    : { email: email!, password: password!, workspace, socketFactory: NodeWebSocketFactory }
+    ? { token, workspace, socketFactory: socketFactory() }
+    : { email: email!, password: password!, workspace, socketFactory: socketFactory() }
 
   const client = await connect(url, connectOpts)
 

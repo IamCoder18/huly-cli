@@ -200,9 +200,12 @@ describe('documents', () => {
     expect(c.state.createCalls.some((x) => x._class === 'document:class:DocumentSnapshot')).toBe(true)
     expect(c.uploadMarkupCalls.length).toBeGreaterThanOrEqual(1)
     // Snapshot markup written to the document content collab id.
-    expect(c.markup.collaborator.updateMarkup).toHaveBeenCalledWith(
-      expect.objectContaining({ objectId: 'd-1', objectAttr: 'content' }),
+    expect(c.updateMarkup).toHaveBeenCalledWith(
+      'document:class:Document',
+      'd-1',
+      'content',
       expect.any(String),
+      'markup',
     )
   })
 
@@ -247,7 +250,7 @@ describe('documents', () => {
     } as never)
     await restoreSnapshot('d-1', { snapshotId: 's-1', dryRun: true })
     const c = mockClient.current!
-    expect(c.markup.collaborator.updateMarkup).not.toHaveBeenCalled()
+    expect(c.updateMarkup).not.toHaveBeenCalled()
     expect(c.state.createCalls.length).toBe(0)
   })
 

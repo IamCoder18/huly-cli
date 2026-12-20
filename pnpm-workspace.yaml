@@ -4,3 +4,24 @@ packages:
 allowBuilds:
   esbuild: true
   msgpackr-extract: true
+
+# Vendored @hcengineering/* SDK built from Platform-Collective/platform
+# at s0.7.445 (see scripts/vendor-sdk.sh). Upstream npm stops at 0.7.423;
+# these overrides force every @hcengineering/* resolution (direct and
+# transitive) to the tarballs in vendor/. Remove when Stage 3 lands
+# (upstream v0.7.446+ publishes @platformcollective/*).
+overrides:
+  '@hcengineering/account-client': 'file:./vendor/hcengineering-account-client-0.7.25.tgz'
+  '@hcengineering/analytics': 'file:./vendor/hcengineering-analytics-0.7.19.tgz'
+  '@hcengineering/api-client': 'file:./vendor/hcengineering-api-client-0.7.19.tgz'
+  '@hcengineering/client': 'file:./vendor/hcengineering-client-0.7.19.tgz'
+  '@hcengineering/client-resources': 'file:./vendor/hcengineering-client-resources-0.7.19.tgz'
+  '@hcengineering/collaborator-client': 'file:./vendor/hcengineering-collaborator-client-0.7.18.tgz'
+  '@hcengineering/core': 'file:./vendor/hcengineering-core-0.7.26.tgz'
+  '@hcengineering/measurements': 'file:./vendor/hcengineering-measurements-0.7.19.tgz'
+  '@hcengineering/platform': 'file:./vendor/hcengineering-platform-0.7.20.tgz'
+  '@hcengineering/rpc': 'file:./vendor/hcengineering-rpc-0.7.18.tgz'
+  '@hcengineering/text': 'file:./vendor/hcengineering-text-0.7.19.tgz'
+  '@hcengineering/text-core': 'file:./vendor/hcengineering-text-core-0.7.19.tgz'
+  '@hcengineering/text-html': 'file:./vendor/hcengineering-text-html-0.7.19.tgz'
+  '@hcengineering/text-markdown': 'file:./vendor/hcengineering-text-markdown-0.7.21.tgz'

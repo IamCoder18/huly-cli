@@ -13,7 +13,6 @@ import {
   readBodyText,
   resolveAssignee,
   assertWritableKeys,
-  shimMarkupForPinned,
   fetchMarkupRead,
   prependMarkup,
 } from './_helpers.js'
@@ -197,8 +196,8 @@ describe('uploadMarkup', () => {
 
   it('throws Server when markup ops are not available', async () => {
     const c = setupFake()
-    // strip the markup sub-object
-    ;(c as unknown as { markup: unknown }).markup = undefined
+    // strip the top-level uploadMarkup method
+    ;(c as unknown as { uploadMarkup: unknown }).uploadMarkup = undefined
     await expect(
       uploadMarkup(
         c as unknown as Parameters<typeof uploadMarkup>[0],
@@ -223,7 +222,7 @@ describe('updateMarkup', () => {
       'description',
       undefined,
     )
-    expect(c.markup.collaborator.updateMarkup).not.toHaveBeenCalled()
+    expect(c.updateMarkup).not.toHaveBeenCalled()
   })
 
   it('clears using EMPTY_PROSEMIRROR_DOC when body is empty string', async () => {
@@ -235,16 +234,17 @@ describe('updateMarkup', () => {
       'description',
       '',
     )
-    expect(c.markup.collaborator.updateMarkup).toHaveBeenCalledWith(
-      expect.objectContaining({ objectAttr: 'description' }),
+    expect(c.updateMarkup).toHaveBeenCalledWith(
+      'tracker:class:Issue',
+      'i1',
+      'description',
       '{"type":"doc","content":[]}',
+      'markup',
     )
   })
 
-  it('prefers the public MarkupOperations.updateMarkup when present', async () => {
+  it('calls the public PlatformClient.updateMarkup surface', async () => {
     const c = fakePlatformClient()
-    const pub = vi.fn(async () => {})
-    ;(c.markup as unknown as { updateMarkup: unknown }).updateMarkup = pub
     await updateMarkup(
       c as unknown as Parameters<typeof updateMarkup>[0],
       'tracker:class:Issue' as never,
@@ -252,14 +252,13 @@ describe('updateMarkup', () => {
       'description',
       '<p>x</p>',
     )
-    expect(pub).toHaveBeenCalledWith(
+    expect(c.updateMarkup).toHaveBeenCalledWith(
       'tracker:class:Issue',
       'i1',
       'description',
       expect.stringContaining('x'),
       'markup',
     )
-    expect(c.markup.collaborator.updateMarkup).not.toHaveBeenCalled()
   })
 
   it('updateMarkupRaw writes prosemirror JSON verbatim (no HTML re-parse)', async () => {
@@ -273,15 +272,12 @@ describe('updateMarkup', () => {
       'content',
       raw,
     )
-    expect(c.markup.collaborator.updateMarkup).toHaveBeenCalledWith(
-      expect.objectContaining({ objectId: 'd1', objectAttr: 'content' }),
-      raw,
-    )
+    expect(c.updateMarkup).toHaveBeenCalledWith('document:class:Document', 'd1', 'content', raw, 'markup')
   })
 
-  it('throws Server when collaborator is not available', async () => {
+  it('throws Server when updateMarkup is not available', async () => {
     const c = fakePlatformClient()
-    ;(c.markup.collaborator as unknown as { updateMarkup: unknown }).updateMarkup = undefined
+    ;(c as unknown as { updateMarkup: unknown }).updateMarkup = undefined
     await expect(
       updateMarkup(
         c as unknown as Parameters<typeof updateMarkup>[0],
@@ -310,7 +306,7 @@ describe('assertWritableKeys', () => {
   })
 })
 
-describe('callout/gif shim', () => {
+describe('callout/gif native handling', () => {
   const calloutDoc = {
     type: 'doc',
     content: [
@@ -323,24 +319,15 @@ describe('callout/gif shim', () => {
     ],
   }
 
-  it('shims callout to a [!NOTE] blockquote and gif to an image', () => {
-    const shimmed = shimMarkupForPinned(calloutDoc as never)
-    expect(JSON.stringify(shimmed)).toContain('"blockquote"')
-    expect(JSON.stringify(shimmed)).toContain('[!NOTE]')
-    expect(JSON.stringify(shimmed)).toContain('"image"')
-    expect(JSON.stringify(shimmed)).toContain('blob-1')
-    expect(JSON.stringify(shimmed)).not.toContain('"callout"')
-    expect(JSON.stringify(shimmed)).not.toContain('"gif"')
-  })
-
-  it('fetchMarkupRead preserves callout/gif content as markdown', async () => {
+  it('fetchMarkupRead delegates markdown format to the SDK (native callout/gif serializer)', async () => {
     const c = fakePlatformClient()
-    const rawJson = JSON.stringify(calloutDoc)
+    const calls: unknown[][] = []
     ;(
       c.fetchMarkup as unknown as { mockImplementation: (fn: (...a: unknown[]) => Promise<string>) => void }
-    ).mockImplementation(async (...args: unknown[]) =>
-      args[4] === 'markup' ? rawJson : '# should not be used',
-    )
+    ).mockImplementation(async (...args: unknown[]) => {
+      calls.push(args)
+      return '[!NOTE]\n\nheads up\n\n![cat](blob-1)'
+    })
     const out = await fetchMarkupRead(
       c as unknown as Parameters<typeof fetchMarkupRead>[0],
       'tracker:class:Issue' as never,
@@ -352,6 +339,9 @@ describe('callout/gif shim', () => {
     expect(out).toContain('[!NOTE]')
     expect(out).toContain('heads up')
     expect(out).toContain('blob-1')
+    // Single SDK call in markdown format — no markup-format probe + shim.
+    expect(calls.length).toBe(1)
+    expect(calls[0]![4]).toBe('markdown')
   })
 
   it('fetchMarkupRead delegates to the SDK markdown path when no callout/gif', async () => {

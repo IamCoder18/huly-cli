@@ -1,20 +1,35 @@
 import type { Doc, Ref, Space, Class, Data } from '@hcengineering/core'
-import corePkg from '@hcengineering/core'
+import { createRequire } from 'node:module'
 import type { PlatformClient } from '@hcengineering/api-client'
 import textPkg from '@hcengineering/text'
 import textCorePkg from '@hcengineering/text-core'
+import type { MarkupNode } from '@hcengineering/text-core'
 import textMarkdownPkg from '@hcengineering/text-markdown'
-import type { PlatformClientWithMarkup } from '../types/markup-operations.js'
+
+// The vendored SDK packages are esbuild CJS builds whose re-exports
+// (via __reExport helpers) Node's cjs-module-lexer cannot statically
+// detect, so ESM named imports fail at runtime ("does not provide an
+// export named ...") even though the types declare them. Default-import
+// + destructure (typed via the namespace cast) is the runtime-safe form.
+// `generateId` is special: @hcengineering/core is the one vendored package
+// whose types declare a real `default` export (the core component object,
+// which has no generateId), and bundler interop (vitest) resolves the
+// default import to that object. createRequire always yields the full
+// CJS module.exports, in Node and under vitest alike.
+const platformGenerateId: (() => Ref<Doc>) | undefined = ((): (() => Ref<Doc>) | undefined => {
+  try {
+    const fn = createRequire(import.meta.url)('@hcengineering/core').generateId
+    return typeof fn === 'function' ? (fn as () => Ref<Doc>) : undefined
+  } catch {
+    return undefined
+  }
+})()
+const { htmlToJSON, htmlToMarkup: textHtmlToMarkup } = textPkg as typeof import('@hcengineering/text')
+const { jsonToMarkup, markupToJSON } = textCorePkg as typeof import('@hcengineering/text-core')
+const { markdownToMarkup: sdkMarkdownToMarkup } =
+  textMarkdownPkg as typeof import('@hcengineering/text-markdown')
 import { connectAccountCli } from '../transport/sdk.js'
 import { normalizeSocialKey } from '../auth/social.js'
-
-const { htmlToJSON, htmlToMarkup: textHtmlToMarkup } = textPkg
-const { jsonToMarkup, markupToJSON } = textCorePkg
-const { markdownToMarkup, markupToMarkdown } = textMarkdownPkg
-
-const platformGenerateId: (() => Ref<Doc>) | undefined = (
-  corePkg as unknown as { generateId?: (join?: string) => string }
-).generateId
 
 import { connectCli } from '../transport/sdk.js'
 import { resolveRef, resolveRefs, buildIndex } from '../transport/ref-resolver.js'
@@ -59,7 +74,9 @@ export function htmlToMarkup(html: string): string {
  * Convert markdown text to the prosemirror-JSON markup format.
  */
 export function mdToMarkup(md: string): string {
-  return markdownToMarkup(md)
+  // The vendored text-markdown returns a MarkupNode from markdownToMarkup;
+  // serialize it to the prosemirror-JSON string the collaborator expects.
+  return jsonToMarkup(sdkMarkdownToMarkup(md))
 }
 
 /**
@@ -71,9 +88,10 @@ export function rawHtmlToMarkup(html: string): string {
 }
 
 export function generateId(): Ref<Doc> {
-  if (platformGenerateId) return platformGenerateId() as Ref<Doc>
-  // Test-env fallback: produce a non-empty string id even when the platform
-  // package isn't fully wired (e.g. vitest ESM module caching).
+  if (platformGenerateId) return platformGenerateId()
+  // Fallback for environments where the CJS require path is unavailable
+  // (e.g. partial vitest module wiring): a non-empty unique id keeps
+  // callers that only need uniqueness working.
   return `gen-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` as Ref<Doc>
 }
 
@@ -127,26 +145,21 @@ export async function uploadMarkup(
   // created lazily on first read or update; without a blob there is
   // nothing to upload and no ref to record.
   if (converted.length === 0) return ''
-  // The PlatformClient interface doesn't expose `markup`, but PlatformClientImpl
-  // does (set in its constructor). Cast for the runtime access. Guard the
-  // specific sub-call so a partial/mock surface fails with a clear error
-  // rather than a TypeError.
-  const ops = (client as unknown as PlatformClientWithMarkup).markup
-  if (ops?.uploadMarkup === undefined) {
+  if (typeof client.uploadMarkup !== 'function') {
     throw new CliError(
       ExitCode.Server,
-      'client.markup.uploadMarkup is not available on this PlatformClient',
+      'client.uploadMarkup is not available on this PlatformClient',
       'ensure you are connected to a recent Huly platform that exposes MarkupOperations',
     )
   }
-  return await ops.uploadMarkup(objectClass, objectId, objectAttr, converted, 'markup')
+  return await client.uploadMarkup(objectClass, objectId, objectAttr, converted, 'markup')
 }
 
 /**
- * Update the ydoc binary for a collaborative field via the SDK's
- * underlying `CollaboratorClient.updateMarkup` (which calls `updateContent`
- * RPC). The ydoc is the source of truth for collaborative content once
- * it exists.
+ * Update the ydoc binary for a collaborative field via the SDK's public
+ * `PlatformClient.updateMarkup` (which delegates to the collaborator's
+ * `updateContent` RPC). The ydoc is the source of truth for collaborative
+ * content once it exists.
  *
  * On the first call (no ydoc exists yet) the collaborator auto-creates the
  * ydoc from the supplied markup. Passing an empty body clears the existing
@@ -193,24 +206,18 @@ async function writeMarkup(
   objectAttr: string,
   converted: string,
 ): Promise<void> {
-  const ops = (client as unknown as PlatformClientWithMarkup).markup
-  // Newer SDKs expose the public `MarkupOperations.updateMarkup(class, id,
-  // attr, value, format)`; the pinned 0.7.423 SDK does not, so feature-
-  // detect it and fall back to the private collaborator hack when absent.
-  // `converted` is always prosemirror-JSON here, hence format 'markup'.
-  if (typeof ops?.updateMarkup === 'function') {
-    await ops.updateMarkup(objectClass, objectId, objectAttr, converted, 'markup')
-    return
+  // The vendored SDK exposes the public
+  // `MarkupOperations.updateMarkup(class, id, attr, value, format)` directly
+  // on PlatformClient. `converted` is always prosemirror-JSON here, hence
+  // format 'markup'.
+  if (typeof client.updateMarkup !== 'function') {
+    throw new CliError(
+      ExitCode.Server,
+      'client.updateMarkup is not available on this PlatformClient',
+      'ensure you are connected to a recent Huly platform that exposes MarkupOperations',
+    )
   }
-  if (typeof ops?.collaborator?.updateMarkup === 'function') {
-    await ops.collaborator.updateMarkup({ objectClass, objectId, objectAttr }, converted)
-    return
-  }
-  throw new CliError(
-    ExitCode.Server,
-    'client.markup.updateMarkup/collaborator.updateMarkup is not available on this PlatformClient',
-    'ensure you are connected to a recent Huly platform that exposes MarkupOperations',
-  )
+  await client.updateMarkup(objectClass, objectId, objectAttr, converted, 'markup')
 }
 
 /**
@@ -250,49 +257,11 @@ type MarkupNodeLike = {
   [k: string]: unknown
 }
 
-function markupNodeHasCalloutOrGif(node: unknown): boolean {
-  if (node === null || typeof node !== 'object') return false
-  const n = node as MarkupNodeLike
-  if (n.type === 'callout' || n.type === 'gif') return true
-  return (n.content ?? []).some(markupNodeHasCalloutOrGif)
-}
-
 /**
- * Shim newer prosemirror nodes (`callout`, `gif` — added server-side in
- * s0.7.445) into shapes the pinned 0.7.423 `text-markdown` serializer
- * understands, mirroring upstream's own markdown projections:
- *   - `callout` → `blockquote` headed by a `[!NOTE]` paragraph
- *     (GitHub admonition syntax; kind is always 'info' in this model).
- *   - `gif` → `image` carrying src (falling back to the blob `file-id`),
- *     alt and dimensions.
- */
-export function shimMarkupForPinned(node: MarkupNodeLike): MarkupNodeLike {
-  const content = node.content?.map(shimMarkupForPinned)
-  if (node.type === 'callout') {
-    return {
-      type: 'blockquote',
-      content: [{ type: 'paragraph', content: [{ type: 'text', text: '[!NOTE]' }] }, ...(content ?? [])],
-    }
-  }
-  if (node.type === 'gif') {
-    const attrsIn = node.attrs ?? {}
-    const attrs: Record<string, unknown> = {}
-    const src = attrsIn.src ?? attrsIn['file-id']
-    if (src !== undefined) attrs.src = src
-    for (const k of ['alt', 'width', 'height', 'title']) {
-      if (attrsIn[k] !== undefined) attrs[k] = attrsIn[k]
-    }
-    return { type: 'image', attrs }
-  }
-  return content !== undefined ? { ...node, content } : node
-}
-
-/**
- * Read markup through `fetchMarkup`, shimming `callout`/`gif` nodes for the
- * pinned markdown serializer when present. Without the shim the pinned
- * serializer drops web-created callout/gif content in `--markdown` output.
- * Content without those nodes takes the normal SDK path (which also
- * resolves reference/image URLs against the server config).
+ * Read markup through the SDK's `fetchMarkup`. The vendored
+ * text-markdown serializer handles `callout`/`gif` nodes natively, so no
+ * client-side shim is needed for `--markdown` output anymore (the Stage 1
+ * shim for the pinned 0.7.423 serializer is gone).
  */
 export async function fetchMarkupRead(
   client: PlatformClient,
@@ -302,19 +271,7 @@ export async function fetchMarkupRead(
   ref: unknown,
   format: 'markup' | 'markdown' | 'html',
 ): Promise<string> {
-  if (format !== 'markdown') {
-    return await client.fetchMarkup(objectClass, objectId, objectAttr, ref as never, format)
-  }
-  try {
-    const raw = await client.fetchMarkup(objectClass, objectId, objectAttr, ref as never, 'markup')
-    const parsed = markupToJSON(String(raw ?? '')) as MarkupNodeLike
-    if (!markupNodeHasCalloutOrGif(parsed)) {
-      return await client.fetchMarkup(objectClass, objectId, objectAttr, ref as never, 'markdown')
-    }
-    return markupToMarkdown(shimMarkupForPinned(parsed))
-  } catch {
-    return await client.fetchMarkup(objectClass, objectId, objectAttr, ref as never, format)
-  }
+  return await client.fetchMarkup(objectClass, objectId, objectAttr, ref as never, format)
 }
 
 /**
@@ -327,7 +284,7 @@ export function prependMarkup(prefixMarkup: string, bodyMarkup: string): string 
   return jsonToMarkup({
     type: 'doc',
     content: [...(prefix.content ?? []), ...(body.content ?? [])],
-  })
+  } as unknown as MarkupNode)
 }
 
 const DELETE_GAP_MS = 100
@@ -432,7 +389,7 @@ export function makeGet<T extends Doc>(opts: GetOpts<T>) {
         identifierField: opts.identifierField as string | undefined,
         defaultProjectIdentifier: runOpts.defaultProjectIdentifier,
       })
-      const doc = (await client.findOne(opts.classId, { _id: id as Ref<T> })) as T | undefined
+      const doc = (await client.findOne(opts.classId, { _id: id as Ref<T> } as never)) as T | undefined
       if (!doc) throw new CliError(ExitCode.NotFound, `${opts.label ?? 'record'} ${ref} not found`)
 
       if ((runOpts.markdown || runOpts.rawMarkup) && opts.markdownAttr) {
@@ -549,7 +506,7 @@ export function makeUpdate<T extends Doc>(opts: UpdateOpts<T>) {
         identifierField: opts.identifierField as string | undefined,
         defaultProjectIdentifier: updateOpts.defaultProjectIdentifier,
       })
-      const doc = (await client.findOne(opts.classId, { _id: id as Ref<T> })) as T | undefined
+      const doc = (await client.findOne(opts.classId, { _id: id as Ref<T> } as never)) as T | undefined
       if (!doc) throw new CliError(ExitCode.NotFound, `${opts.label ?? 'record'} ${ref} not found`)
 
       const ops: Record<string, unknown> = {}
@@ -650,7 +607,7 @@ export function makeDelete<T extends Doc>(opts: DeleteOpts<T>) {
       let deleted = 0
       let skipped = 0
       for (const id of ids) {
-        const doc = (await client.findOne(opts.classId, { _id: id as Ref<T> })) as T | undefined
+        const doc = (await client.findOne(opts.classId, { _id: id as Ref<T> } as never)) as T | undefined
         if (!doc) {
           skipped++
           continue
@@ -785,7 +742,7 @@ export async function resolveAssignee(
   const trimmed = ref.trim()
   if (trimmed === '' || trimmed === 'me') {
     const me = await client.getAccount()
-    return me.uuid as Ref<Doc>
+    return me.uuid as unknown as Ref<Doc>
   }
   // Already a ref-like id?
   if (/^[a-z0-9]+:[a-z0-9]+:[A-Za-z0-9_-]+$/.test(trimmed)) {

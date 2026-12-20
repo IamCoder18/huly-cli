@@ -230,7 +230,7 @@ export async function addReaction(opts: ReactionOpts): Promise<void> {
       () =>
         client.addCollection(
           REACTION_CLASS,
-          doc.space as Ref<Doc>,
+          doc.space as unknown as Ref<Space>,
           id,
           ACTIVITY_CLASS,
           'reactions',
@@ -266,11 +266,11 @@ export async function removeReaction(opts: ReactionOpts): Promise<void> {
     for (const r of reactions) {
       await client.removeCollection(
         REACTION_CLASS,
-        r.space as Ref<Doc>,
-        r._id as Ref<Doc>,
+        r.space as unknown as Ref<Space>,
+        r._id as never,
         id,
         ACTIVITY_CLASS,
-        r.collection ?? 'reactions',
+        (r.collection ?? 'reactions') as never,
       )
     }
     console.log(`removed ${reactions.length} reaction(s)`)
@@ -382,7 +382,7 @@ export async function addReply(opts: ReplyOpts): Promise<void> {
       () =>
         client.addCollection(
           ACTIVITY_CLASS,
-          doc.space as Ref<Doc>,
+          doc.space as unknown as Ref<Space>,
           id,
           ACTIVITY_CLASS,
           'replies',
@@ -450,8 +450,8 @@ export async function deleteReplies(
       try {
         await client.removeCollection(
           ACTIVITY_CLASS,
-          doc.space as Ref<Doc>,
-          id as Ref<Doc>,
+          doc.space as unknown as Ref<Space>,
+          id as never,
           doc.attachedTo,
           doc.attachedToClass ?? ACTIVITY_CLASS,
           doc.collection ?? 'replies',
@@ -492,8 +492,8 @@ export async function listSaved(opts: SavedOpts = {}): Promise<void> {
     // middleware can scope to the current account.
     const account = await client.getAccount()
     const docs = (await client.findAll(SAVED_CLASS, {
-      space: SPACE.Workspace as Ref<Doc>,
-      modifiedBy: String(account.uuid),
+      space: SPACE.Workspace as unknown as Ref<Space>,
+      modifiedBy: String(account.uuid) as never,
     })) as SavedMessage[]
     if (shouldJson({ json: opts.json, ci: opts.ci })) {
       json(docs)
@@ -550,12 +550,12 @@ export async function unsaveMessage(opts: SavedOpts): Promise<void> {
     // every other user's bookmark of the message.
     const account = await client.getAccount()
     const all = (await client.findAll(SAVED_CLASS, {
-      space: SPACE.Workspace as Ref<Doc>,
+      space: SPACE.Workspace as unknown as Ref<Space>,
       attachedTo: id,
-      modifiedBy: String(account.uuid),
+      modifiedBy: String(account.uuid) as never,
     })) as SavedMessage[]
     for (const s of all) {
-      await client.removeDoc(SAVED_CLASS, (s as Doc).space as Ref<Doc>, s._id as Ref<Doc>)
+      await client.removeDoc(SAVED_CLASS, (s as Doc).space as unknown as Ref<Space>, s._id as Ref<Doc>)
     }
     console.log(`removed ${all.length} saved entry(ies)`)
   } finally {
@@ -578,7 +578,7 @@ export async function listMentions(
     // the account UUID (the UserMentionInfo.user field on the platform
     // uses the same identity it was created with, which is the account
     // UUID in single-user workspaces and the Person ref in multi-user).
-    if (account.person === undefined) {
+    if ((account as unknown as { person?: string }).person === undefined) {
       const byUuid = (await client.findAll(MENTION_CLASS, {
         user: account.uuid as unknown as Ref<Doc>,
       })) as UserMentionInfo[]
@@ -594,9 +594,9 @@ export async function listMentions(
       return
     }
     const me = await client.findOne('contact:class:Person' as Ref<Class<Doc>>, {
-      _id: account.person as unknown as Ref<Doc>,
+      _id: (account as unknown as { person?: string }).person as unknown as Ref<Doc>,
     })
-    const userRef = (me?._id ?? account.person) as Ref<Doc>
+    const userRef = (me?._id ?? (account as unknown as { person?: string }).person) as unknown as Ref<Doc>
     const all = (await client.findAll(MENTION_CLASS, { user: userRef })) as UserMentionInfo[]
     if (shouldJson({ json: opts.json, ci: opts.ci })) {
       json(all)

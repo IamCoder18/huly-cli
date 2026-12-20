@@ -44,7 +44,7 @@ export async function listComponents(
     const project = await resolveProjectForCommand(client, opts.project)
     const docs = (await withSpinner(
       `Loading components for ${project.identifier}…`,
-      () => client.findAll(CLASS.Component as Ref<Class<Component>>, { space: project._id }),
+      () => client.findAll(CLASS.Component as Ref<Class<Component>>, { space: project._id as never }),
       opts,
     )) as Component[]
     let r = docs

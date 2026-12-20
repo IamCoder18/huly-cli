@@ -6,6 +6,7 @@ import { withSpinner } from '../output/progress.js'
 import { CliError, ExitCode } from '../output/errors.js'
 import { assertWorkspaceCreationAllowed } from '../auth/client.js'
 import type { GlobalOpts } from '../cli.js'
+import type { AccountRole } from '@hcengineering/core'
 
 interface WorkspaceInfo {
   name: string
@@ -153,7 +154,11 @@ export async function deleteWorkspace(opts: {
 
 export async function listMembers(g: GlobalOpts & { role?: string } = {}): Promise<void> {
   const ac = await connectAccountCli({ url: g.url, workspace: g.workspace })
-  const members = (await withSpinner('Fetching members…', () => ac.getWorkspaceMembers(), g)) as Member[]
+  const members = (await withSpinner(
+    'Fetching members…',
+    () => ac.getWorkspaceMembers(),
+    g,
+  )) as unknown as Member[]
   let filtered = members
   if (g.role) {
     const want = g.role.toLowerCase()
@@ -277,7 +282,7 @@ export async function updateMemberRole(opts: {
   const ac = await connectAccountCli({ url: opts.url, workspace: opts.workspace })
   await withSpinner(
     `Setting role=${normalized} for ${opts.target}…`,
-    () => ac.updateWorkspaceRole(opts.target!, normalized),
+    () => ac.updateWorkspaceRole(opts.target!, normalized as unknown as AccountRole),
     opts,
   )
   console.log(`updated member role: ${opts.target} → ${normalized}`)
@@ -289,7 +294,7 @@ export async function workspaceInfo(g: GlobalOpts = {}): Promise<void> {
     'Fetching workspace info…',
     () => ac.getWorkspaceInfo(false),
     g,
-  )) as WorkspaceInfo
+  )) as unknown as WorkspaceInfo
   if (shouldJson({ json: g.json, ci: g.ci })) {
     json(info)
     return
@@ -393,7 +398,7 @@ export async function createAccessLink(opts: {
   const ac = await connectAccountCli({ url: opts.url, workspace: opts.workspace })
   const result = await withSpinner(
     `Creating access link (role=${opts.role})…`,
-    () => ac.createAccessLink(opts.role!, options),
+    () => ac.createAccessLink(opts.role! as unknown as AccountRole, options),
     opts,
   )
   if (shouldJson({ json: opts.json, ci: opts.ci })) {

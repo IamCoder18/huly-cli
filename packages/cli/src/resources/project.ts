@@ -41,6 +41,7 @@ type Project = Doc & {
   private?: boolean
   archived?: boolean
   hoursPerDay?: number
+  members?: unknown[]
 }
 
 /** Mirror of upstream `normalizeHoursPerDay`: values outside [0.01, 24] are "not configured". */
@@ -73,6 +74,7 @@ type IssueStatus = Doc & {
 type ProjectTargetPreference = Doc & {
   attachedTo: Ref<Project>
   props?: { key: string; value: unknown }[]
+  usedOn?: number
 }
 
 export async function listProjects(

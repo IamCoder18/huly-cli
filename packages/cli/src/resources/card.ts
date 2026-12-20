@@ -83,11 +83,11 @@ export async function listCardSpaces(
         {
           key: 'description',
           header: 'DESCRIPTION',
-          format: (r) => String((r as CardSpace).description ?? '').slice(0, 60),
+          format: (r) => String((r as unknown as CardSpace).description ?? '').slice(0, 60),
         },
         { key: 'private', header: 'PRIVATE' },
         { key: 'archived', header: 'ARCHIVED' },
-        { key: '_id', header: '_ID', format: (r) => String((r as CardSpace)._id).slice(-12) },
+        { key: '_id', header: '_ID', format: (r) => String((r as unknown as CardSpace)._id).slice(-12) },
       ],
       { count: true, title: 'card-spaces' },
     )
@@ -430,10 +430,10 @@ export async function createCard(opts: {
     // a clear error message).
     let resolvedCardSpace: Ref<Space>
     if (opts.cardSpace) {
-      resolvedCardSpace = await resolveRef(opts.cardSpace, {
+      resolvedCardSpace = (await resolveRef(opts.cardSpace, {
         client,
         classId: CLASS.CardSpace as Ref<Class<Doc>>,
-      })
+      })) as unknown as Ref<Space>
     } else if (opinionated) {
       // Pick the first available CardSpace. Sort by `createdOn` ascending
       // so the result is deterministic — without an explicit sort, `findAll`

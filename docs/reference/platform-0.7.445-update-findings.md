@@ -8,13 +8,12 @@ description: Audit of the Platform-Collective/platform changes from s0.7.426 to 
 Findings from auditing `Platform-Collective/platform` between the version
 this CLI was built against (`s0.7.426`, SDK pin `0.7.423`) and the version
 currently deployed (`s0.7.445`, model version `0.7.438`), plus how to fix
-huly-cli to work fully on it. Status: **Stage 1 and the optional new-model-surface
-table implemented (2026-12-19)** and verified against the local `s0.7.445`
-test fork (534 unit tests; smoke phases 0–15 pass — phase 16 fails
+huly-cli to work fully on it. Status: **Stage 1, the optional new-model-surface
+table, and Stage 2 implemented (2026-12-20)** and verified against the local
+`s0.7.445` test fork (533 unit tests; smoke phases 0–15 pass — phase 16 fails
 pre-existing on its `--tx-json` approval requirement, untouched here).
-Stage 2 (SDK source build/vendor) and Stage 3 (upstream publish) remain
-pending: the latest upstream `v*` tag is still `v0.7.423`, and the Rush
-source build needs Node 24 (this toolchain has Node 26 only).
+Stage 3 (swap vendored tarballs for upstream-published packages) remains
+pending the first upstream `v*` tag above `v0.7.423`.
 
 ## Scope and method
 
@@ -78,36 +77,52 @@ new SDK packages.
   the pinned `text-*` packages round-trip web-created content instead of
   dropping it in `--markdown`/HTML conversion. Smoke does not cover this.
 
-### Stage 2 — SDK parity (the hard part)
+### Stage 2 — SDK parity (implemented)
 
-`@hcengineering/*` on npm stops at `0.7.423`; there is no
-`@hcengineering/*@0.7.445` and no `@platformcollective/*` published yet.
-Upstream only publishes on `v<major>.<minor>.<patch>` tags (floor
-`>0.7.432`), and the `@platformcollective` rename branch (`migrate-nmp`)
-is not in `s0.7.445`. So SDK parity means building from source:
+Implemented via `scripts/vendor-sdk.sh` (rebuildable per server tag):
+`@hcengineering/*` on npm still stops at `0.7.423`, so the SDK is built
+from `Platform-Collective/platform` source at `s0.7.445` with Node 24
+(Rush in `foundations/core` requires `<25`; sparse-checkout `foundations/core`
+only). `rush build --to @hcengineering/api-client --to @hcengineering/text-markdown`
+builds the 14-package closure, and the tarballs land in `vendor/` (~1 MB),
+consumed locally via `file:` overrides in `pnpm-workspace.yaml`. Direct
+dependency ranges in `packages/cli/package.json` match the vendored
+versions; publishing uses `scripts/publish.sh`, which stages the package,
+installs with npm (real `node_modules`), and packs with
+`bundledDependencies` so npm **and** pnpm consumers receive the vendored
+SDK (plain `npm publish` from `packages/cli/` crashes bundling over pnpm's
+symlinked store, and pnpm rejects `bundledDependencies` under its isolated
+linker — both verified).
 
-1. Check out `Platform-Collective/platform` at `s0.7.445` and use
-   Node 24 (`nvm install 24` — Rush in `foundations/core` requires
-   `<25`).
-2. In `foundations/core` (standalone Rush project):
-   `node common/scripts/install-run-rush.js install`, then build only the
-   needed closure, e.g.
-   `rush build --to @hcengineering/api-client --to @hcengineering/text-markdown`
-   (~15 packages: `platform`, `analytics`, `measurements`, `core`,
-   `client`, `query`, `collaborator-client`, `account-client`,
-   `text-core`, `text-html`, `text`, `text-markdown`, `api-client`, …).
-3. Pack with `workspace:` ranges rewritten to real versions
-   (`pnpm pack` or upstream `common/scripts/safe-publish.js --pack`
-   logic), and vendor the tarballs via `file:` dependencies + pnpm
-   overrides, keeping the `@hcengineering/*` package names. Alternative:
-   publish to GitHub Packages under a renamed scope with npm aliases.
-   Add `scripts/vendor-sdk.sh` so the vendor set can be rebuilt per
-   server tag.
-4. Then delete `src/types-shim.d.ts` and
-   `src/types/hcengineering-shims.d.ts`, use the real SDK types
-   (including the exported `NodeWebSocketFactory`; keep only the
-   insecure-TLS wrapper in `src/auth/client.ts`), and use the public
-   `updateMarkup`/`fetchMarkup` surface directly.
+Upstream quirks the script works around (throwaway checkout only):
+
+- No committed `pnpm-lock.yaml` in `foundations/core` → `rush update`
+  must generate the shrinkwrap; fresh resolution then fails strict peer
+  checks on newer `@opentelemetry/*` peers, relaxed in the checkout.
+- `@hcengineering/platform-rig` lives in the sibling `foundations/utils`
+  Rush repo but is declared `workspace:^…` in `foundations/core`; the
+  script rewrites it to the plain caret range (resolves the published rig).
+- `rush build` does not emit `.d.ts` files (the rig's esbuild transpile
+  wins the race against its validate step); types are emitted by running
+  `compile validate` per package in topological order.
+
+Code migration (step 4 of the original plan): `src/types-shim.d.ts`,
+`src/types/hcengineering-shims.d.ts`, and `src/types/markup-operations.ts`
+are deleted; the CLI uses the real SDK types, the exported
+`NodeWebSocketFactory` (local factory kept only for the insecure-TLS
+variant), typed `AccountClient.getLoginCapabilities()`, and the public
+`PlatformClient.fetchMarkup/uploadMarkup/updateMarkup` surface directly.
+The Stage 1 callout/gif read shim is gone — the vendored `text-markdown`
+serializer round-trips both natively (verified: `[!NOTE]` blockquote and
+`gif` nodes survive markdown → markup → markdown).
+Value imports from the vendored packages are default-import + destructure:
+the esbuild CJS re-exports are invisible to Node's cjs-module-lexer, so
+ESM named imports fail at runtime despite the types declaring them
+(`generateId` additionally goes through `createRequire`, since core's
+real default export has no `generateId` under bundler interop).
+One runtime adjustment: s0.7.445 `core` memdb logs orphan-transaction
+skips to stdout on connect; the line is added to the SDK-noise suppression
+in `src/index.ts` (without it, `--json` output is corrupted).
 
 What this buys over Stage 1: native `callout`/`gif` handling, ordered-list
 `start` and code-span serializer fixes in `text-markdown`, account-client
@@ -179,7 +194,7 @@ Verified on the `s0.7.445` test fork; both pre-date this range:
 
 ## Verification checklist for implementation
 
-- `pnpm verify` — format, lint, typecheck, 495 unit tests, build.
+- `pnpm verify` — format, lint, typecheck, 533 unit tests, build.
 - `bash scripts/smoke.sh <phase>` for phases 0–16 against the test fork
   (`HULY_URL=http://192.168.1.83:7180`, test account/workspace per
   `AGENTS.md`; bring the fork up first with

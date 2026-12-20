@@ -1,4 +1,4 @@
-import type { Doc, Ref, Class } from '@hcengineering/core'
+import type { Doc, Ref, Class, Space } from '@hcengineering/core'
 import { connectCli } from '../transport/sdk.js'
 import { resolveRef, resolveRefs, invalidateIndex } from '../transport/ref-resolver.js'
 import {
@@ -290,7 +290,7 @@ async function updateInbox(
   if (!doc) throw new CliError(ExitCode.NotFound, `notification ${ref} not found`)
   await withSpinner(
     spinner,
-    () => client.updateDoc(INBOX_CLASS, doc.space as Ref<Doc>, id as Ref<Doc>, ops as any),
+    () => client.updateDoc(INBOX_CLASS, doc.space as unknown as Ref<Space>, id as Ref<Doc>, ops as any),
     opts,
   )
   return id
@@ -355,7 +355,12 @@ export async function markAllRead(
       return
     }
     for (const d of docs) {
-      await client.updateDoc(INBOX_CLASS, d.space as Ref<Doc>, d._id as Ref<Doc>, { isViewed: true } as any)
+      await client.updateDoc(
+        INBOX_CLASS,
+        d.space as unknown as Ref<Space>,
+        d._id as Ref<Doc>,
+        { isViewed: true } as any,
+      )
     }
     success('marked all read', `${docs.length} notifications`)
   } finally {
@@ -419,7 +424,12 @@ export async function archiveAll(
       archived: { $ne: true },
     })) as InboxNotification[]
     for (const d of docs) {
-      await client.updateDoc(INBOX_CLASS, d.space as Ref<Doc>, d._id as Ref<Doc>, { archived: true } as any)
+      await client.updateDoc(
+        INBOX_CLASS,
+        d.space as unknown as Ref<Space>,
+        d._id as Ref<Doc>,
+        { archived: true } as any,
+      )
     }
     success('archived all', `${docs.length} notifications`)
   } finally {
@@ -448,7 +458,7 @@ export async function deleteInbox(
         continue
       }
       try {
-        await client.removeDoc(INBOX_CLASS, doc.space as Ref<Doc>, id as Ref<Doc>)
+        await client.removeDoc(INBOX_CLASS, doc.space as unknown as Ref<Space>, id as Ref<Doc>)
         deleted++
       } catch {
         skipped++
@@ -588,7 +598,7 @@ export async function pinContext(
     if (!doc) throw new CliError(ExitCode.NotFound, `context ${ref} not found`)
     await client.updateDoc(
       CONTEXT_CLASS,
-      doc.space as Ref<Doc>,
+      doc.space as unknown as Ref<Space>,
       id as Ref<Doc>,
       { isPinned: !opts.unpin } as any,
     )
@@ -612,7 +622,7 @@ export async function hideContext(
     if (!doc) throw new CliError(ExitCode.NotFound, `context ${ref} not found`)
     await client.updateDoc(
       CONTEXT_CLASS,
-      doc.space as Ref<Doc>,
+      doc.space as unknown as Ref<Space>,
       id as Ref<Doc>,
       { hidden: !opts.unhide } as any,
     )
@@ -656,7 +666,7 @@ export async function subscribe(opts: SubOpts): Promise<void> {
       () =>
         client.addCollection(
           CONTEXT_CLASS,
-          (target as Doc).space as Ref<Doc>,
+          (target as Doc).space as unknown as Ref<Space>,
           tId,
           tClass,
           'contexts',
@@ -694,11 +704,11 @@ export async function unsubscribe(opts: SubOpts): Promise<void> {
     for (const d of docs) {
       await client.removeCollection(
         CONTEXT_CLASS,
-        d.space as Ref<Doc>,
-        d._id as Ref<Doc>,
+        d.space as unknown as Ref<Space>,
+        d._id as never,
         tId,
         tClass,
-        d.collection ?? 'contexts',
+        (d.collection ?? 'contexts') as never,
       )
     }
     console.log(`removed ${docs.length} context(s)`)
@@ -778,7 +788,7 @@ export async function updateSetting(opts: UpdateSettingOpts): Promise<void> {
     // the user's PersonSpace), so the space argument must be the
     // current user's Person ref. Right after signup no Person may exist
     // yet — refuse rather than crash on addCollection(_class, undefined, ...).
-    if (account.person === undefined) {
+    if ((account as unknown as { person?: string }).person === undefined) {
       throw new CliError(
         ExitCode.Validation,
         'cannot update notification settings without an associated person profile',
@@ -788,12 +798,12 @@ export async function updateSetting(opts: UpdateSettingOpts): Promise<void> {
     const existing = (await client.findAll(TYPE_SETTING_CLASS, {
       attachedTo: opts.provider as Ref<Doc>,
       type: opts.type as Ref<Doc>,
-      modifiedBy: String(account.uuid),
+      modifiedBy: String(account.uuid) as never,
     })) as NotificationTypeSetting[]
     if (existing.length > 0) {
       await client.updateDoc(
         TYPE_SETTING_CLASS,
-        existing[0].space as Ref<Doc>,
+        existing[0].space as unknown as Ref<Space>,
         existing[0]._id as Ref<Doc>,
         { enabled: opts.enabled } as any,
       )
@@ -801,7 +811,7 @@ export async function updateSetting(opts: UpdateSettingOpts): Promise<void> {
     } else {
       const id = await client.addCollection(
         TYPE_SETTING_CLASS,
-        account.person as Ref<Doc>,
+        (account as unknown as { person?: string }).person as unknown as Ref<Space>,
         opts.provider as Ref<Doc>,
         PROVIDER_CLASS,
         'types',
@@ -899,7 +909,7 @@ export async function updateWorkspaceSetting(opts: UpdateWorkspaceSettingOpts): 
     if (current) {
       await client.updateDoc(
         WORKSPACE_TYPE_SETTING_CLASS,
-        current.space as Ref<Doc>,
+        current.space as unknown as Ref<Space>,
         current._id as Ref<Doc>,
         { enabled: opts.enabled } as never,
       )
@@ -909,7 +919,7 @@ export async function updateWorkspaceSetting(opts: UpdateWorkspaceSettingOpts): 
     try {
       const newId = await client.createDoc(
         WORKSPACE_TYPE_SETTING_CLASS,
-        SPACE.Workspace as Ref<Doc>,
+        SPACE.Workspace as unknown as Ref<Space>,
         {
           attachedTo: opts.provider as Ref<Doc>,
           type: opts.type as Ref<Doc>,
@@ -920,11 +930,11 @@ export async function updateWorkspaceSetting(opts: UpdateWorkspaceSettingOpts): 
       success('created workspace setting', '', refString(newId))
     } catch (err) {
       // Concurrent create won the race: update the doc that now exists.
-      const raced = await client.findOne(WORKSPACE_TYPE_SETTING_CLASS, { _id: id as Ref<Doc> })
+      const raced = await client.findOne(WORKSPACE_TYPE_SETTING_CLASS, { _id: id as never })
       if (!raced) throw err
       await client.updateDoc(
         WORKSPACE_TYPE_SETTING_CLASS,
-        (raced as Doc).space as Ref<Doc>,
+        (raced as Doc).space as unknown as Ref<Space>,
         id as Ref<Doc>,
         { enabled: opts.enabled } as never,
       )

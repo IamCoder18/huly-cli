@@ -54,7 +54,10 @@ export async function listMilestones(
     const project = await resolveProjectForCommand(client, opts.project)
     const docs = (await withSpinner(
       `Loading milestones for ${project.identifier}…`,
-      () => client.findAll(CLASS.Milestone as Ref<Class<Milestone>>, { space: project._id }),
+      () =>
+        client.findAll(CLASS.Milestone as Ref<Class<Milestone>>, {
+          space: project._id as unknown as Ref<Space>,
+        }),
       opts,
     )) as Milestone[]
     let r = docs

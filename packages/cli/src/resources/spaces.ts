@@ -189,7 +189,7 @@ export async function updateSpace(
         client.updateDoc(
           CLASS.Space as Ref<Class<SpaceDoc>>,
           'core:space:Space' as Ref<Space>,
-          id as Ref<Doc>,
+          id as never,
           ops as any,
         ),
       opts,
@@ -276,7 +276,7 @@ export async function listSpacePermissions(
     const roles =
       roleIds.length > 0
         ? ((await client.findAll('core:class:Role' as Ref<Class<Role>>, {
-            _id: { $in: roleIds as Ref<Doc>[] },
+            _id: { $in: roleIds as unknown as Ref<Role>[] },
           })) as Role[])
         : []
     const roleMap = new Map(roles.map((r) => [String(r._id), r.name]))
@@ -318,7 +318,7 @@ async function resolvePersonIds(
   }
   const account = await client.getAccount()
   const myEmail = (account as any).email as string | undefined
-  const myPersonFallback: Ref<Doc> = account.uuid as Ref<Doc>
+  const myPersonFallback: Ref<Doc> = account.uuid as unknown as Ref<Doc>
   const ids: Ref<Doc>[] = []
   for (const e of emails) {
     if (e === 'me' || (myEmail && e.toLowerCase() === myEmail.toLowerCase())) {
@@ -355,7 +355,7 @@ export async function addSpaceMembers(
         client.updateDoc(
           CLASS.Space as Ref<Class<SpaceDoc>>,
           'core:space:Space' as Ref<Space>,
-          id as Ref<Doc>,
+          id as never,
           { $push: { members: { $each: added } } } as any,
         ),
       opts,
@@ -386,7 +386,7 @@ export async function removeSpaceMembers(
         client.updateDoc(
           CLASS.Space as Ref<Class<SpaceDoc>>,
           'core:space:Space' as Ref<Space>,
-          id as Ref<Doc>,
+          id as never,
           { members: next } as any,
         ),
       opts,
@@ -414,7 +414,7 @@ export async function setSpaceOwners(
         client.updateDoc(
           CLASS.Space as Ref<Class<SpaceDoc>>,
           'core:space:Space' as Ref<Space>,
-          id as Ref<Doc>,
+          id as never,
           { owners: ids } as any,
         ),
       opts,
@@ -538,7 +538,7 @@ export async function createAssociation(opts: CreateAssociationOpts): Promise<vo
       () =>
         client.addCollection(
           CLASS.Association as Ref<Class<Association>>,
-          (aDoc as Doc).space as Ref<Doc>,
+          (aDoc as Doc).space as unknown as Ref<Space>,
           aId,
           aClass,
           'associations',
@@ -583,8 +583,8 @@ export async function deleteAssociations(
       try {
         await client.removeCollection(
           CLASS.Association as Ref<Class<Association>>,
-          doc.space as Ref<Doc>,
-          id as Ref<Doc>,
+          doc.space as unknown as Ref<Space>,
+          id as never,
           doc.a,
           doc.aClass,
           'associations',
@@ -709,7 +709,7 @@ export async function createRelation(opts: CreateRelationOpts): Promise<void> {
       () =>
         client.addCollection(
           CLASS.Relation as Ref<Class<Relation>>,
-          (sourceDoc as Doc).space as Ref<Doc>,
+          (sourceDoc as Doc).space as unknown as Ref<Space>,
           sId,
           sClass,
           'relations',
@@ -750,8 +750,8 @@ export async function deleteRelations(
       try {
         await client.removeCollection(
           CLASS.Relation as Ref<Class<Relation>>,
-          doc.space as Ref<Doc>,
-          id as Ref<Doc>,
+          doc.space as unknown as Ref<Space>,
+          id as never,
           doc.sourceDoc,
           doc.sourceDocClass,
           'relations',
@@ -928,7 +928,7 @@ export async function createTaskType(opts: CreateTaskTypeOpts): Promise<void> {
       () =>
         client.addCollection(
           CLASS.TaskType as Ref<Class<TaskType>>,
-          (pt as Doc).space as Ref<Doc>,
+          (pt as Doc).space as unknown as Ref<Space>,
           ptId,
           CLASS.ProjectType as Ref<Class<Doc>>,
           'taskTypes',
@@ -1011,7 +1011,7 @@ export async function createIssueStatus(opts: CreateIssueStatusOpts): Promise<vo
       () =>
         client.addCollection(
           CLASS.IssueStatus as Ref<Class<IssueStatus>>,
-          (pt as Doc).space as Ref<Doc>,
+          (pt as Doc).space as unknown as Ref<Space>,
           ptId,
           CLASS.ProjectType as Ref<Class<Doc>>,
           'statuses',

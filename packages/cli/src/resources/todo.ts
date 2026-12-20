@@ -23,7 +23,9 @@ import { resolveEmailToLocalId, fetchMarkupRead, type ResolveOpts } from './_hel
 import { resolveWorkspace } from '../transport/sdk.js'
 import textCorePkg from '@hcengineering/text-core'
 
-const { markupToJSON: todoMarkupToJSON, jsonToMarkup: todoJsonToMarkup } = textCorePkg
+// Default-import + destructure: see the note in _helpers.ts.
+const { markupToJSON: todoMarkupToJSON, jsonToMarkup: todoJsonToMarkup } =
+  textCorePkg as typeof import('@hcengineering/text-core')
 
 type ToDo = Doc & {
   title: string
@@ -635,7 +637,7 @@ export async function updateAction(ref: string, opts: UpdateActionOpts): Promise
         client.updateCollection(
           TODO_CLASS,
           todo.space as unknown as Ref<Space>,
-          id as Ref<ToDo>,
+          id as never,
           todo.attachedTo as Ref<Doc>,
           (todo.attachedToClass ?? 'contact:class:Person') as Ref<Class<Doc>>,
           todo.collection ?? 'todos',
@@ -673,7 +675,7 @@ export async function completeAction(
         client.updateCollection(
           TODO_CLASS,
           todo.space as unknown as Ref<Space>,
-          id as Ref<ToDo>,
+          id as never,
           todo.attachedTo as Ref<Doc>,
           (todo.attachedToClass ?? 'contact:class:Person') as Ref<Class<Doc>>,
           todo.collection ?? 'todos',
@@ -709,7 +711,7 @@ export async function reopenAction(
         client.updateCollection(
           TODO_CLASS,
           todo.space as unknown as Ref<Space>,
-          id as Ref<ToDo>,
+          id as never,
           todo.attachedTo as Ref<Doc>,
           (todo.attachedToClass ?? 'contact:class:Person') as Ref<Class<Doc>>,
           todo.collection ?? 'todos',
@@ -753,7 +755,7 @@ export async function deleteActions(
         await client.removeCollection(
           TODO_CLASS,
           todo.space as unknown as Ref<Space>,
-          id as Ref<ToDo>,
+          id as never,
           todo.attachedTo as Ref<Doc>,
           (todo.attachedToClass ?? 'contact:class:Person') as Ref<Class<Doc>>,
           todo.collection ?? 'todos',
@@ -877,7 +879,9 @@ export async function unscheduleAction(
       const s = await client.findOne(WORKSLOT_CLASS, { _id: opts.slotId as Ref<WorkSlot> })
       slots = s ? [s] : []
     } else {
-      slots = (await client.findAll(WORKSLOT_CLASS, { attachedTo: todoId as Ref<Doc> })) as WorkSlot[]
+      slots = (await client.findAll(WORKSLOT_CLASS, {
+        attachedTo: todoId as unknown as Ref<ToDo>,
+      })) as WorkSlot[]
     }
     if (slots.length === 0) {
       console.log('(no work-slots attached)')
@@ -903,7 +907,7 @@ export async function unscheduleAction(
         await client.removeCollection(
           WORKSLOT_CLASS,
           s.space as unknown as Ref<Space>,
-          s._id as Ref<Doc>,
+          s._id as never,
           todoId as Ref<Doc>,
           TODO_CLASS,
           s.collection ?? 'workslots',

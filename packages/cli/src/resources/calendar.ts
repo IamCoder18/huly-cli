@@ -189,11 +189,15 @@ export async function deleteCalendar(
       client,
       classId: CLASS.Calendar as Ref<Class<Doc>>,
     })
-    const doc = await client.findOne(CLASS.Calendar, { _id: id })
+    const doc = await client.findOne(CLASS.Calendar as unknown as Ref<Class<Doc>>, { _id: id })
     if (!doc) throw new CliError(ExitCode.NotFound, `calendar ${ref} not found`)
     try {
-      await client.removeDoc(CLASS.Calendar, doc.space as unknown as Ref<Space>, id as Ref<Doc>)
-      removed('deleted calendar', String(doc.name ?? ref), id)
+      await client.removeDoc(
+        CLASS.Calendar as unknown as Ref<Class<Doc>>,
+        doc.space as unknown as Ref<Space>,
+        id as Ref<Doc>,
+      )
+      removed('deleted calendar', String((doc as unknown as { name?: string }).name ?? ref), id)
     } catch (e) {
       throw new CliError(ExitCode.Server, `delete failed: ${(e as Error).message}`)
     }
@@ -544,7 +548,7 @@ export async function getEvent(
       ['Duration', dur],
       ['All-day', doc.allDay ? C.warn('yes') : C.muted('no')],
       ['Recurring', doc.recurring ? 'yes' : C.muted('no')],
-      ['Visibility', doc.visibility ?? C.muted('default')],
+      ['Visibility', (doc.visibility as string | undefined) ?? C.muted('default')],
       ['Status', String(doc.status ?? '—')],
       ['Location', String(doc.location ?? '—')],
     ]
@@ -626,8 +630,8 @@ export async function createEvent(opts: {
       attachedToClass = opts.attachedToClass as Ref<Class<Doc>>
     } else {
       // Default: the current user (so the event shows in their calendar).
-      attachedTo = account.uuid as Ref<Doc>
-      attachedToClass = CLASS.Person
+      attachedTo = account.uuid as unknown as Ref<Doc>
+      attachedToClass = CLASS.Person as unknown as Ref<Class<Doc>>
     }
 
     const data: Record<string, unknown> = {

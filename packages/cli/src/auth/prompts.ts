@@ -1,5 +1,5 @@
 import inquirer from 'inquirer'
-import type { WorkspaceInfoWithStatus } from '@hcengineering/account-client'
+import type { WorkspaceInfoWithStatus } from '@hcengineering/core'
 import { isNonInteractive } from './env.js'
 import { CliError, ExitCode } from '../output/errors.js'
 

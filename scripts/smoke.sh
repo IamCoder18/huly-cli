@@ -57,7 +57,7 @@ fi
 # SDK uses console.log for "Generate new SessionId", "Connected to server", and
 # "findfull model" — these are not JSON, so they break JSON parsing below).
 filter_huly_noise() {
-  grep -vE "^(Generate new SessionId|Connected to server: |findfull model|ExperimentalWarning|Use \`node|node:.*ExperimentalWarning|node:.*Use \`node)"
+  grep -vE "^(Generate new SessionId|Connected to server: |findfull model|skipped model transactions for orphan documents|ExperimentalWarning|Use \`node|node:.*ExperimentalWarning|node:.*Use \`node)"
 }
 
 # Pick a project ref for phases that need one (first available).

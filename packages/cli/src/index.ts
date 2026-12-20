@@ -40,10 +40,12 @@ if (typeof g.WebSocket === 'undefined') {
 // The Huly SDK's @hcengineering/client-resources emits these via console.log
 // ("Generate new SessionId ...", "Connected to server: ...", "findfull model ...").
 // The model-upgrade retry warnings ("no document found, failed to apply model
-// transaction, skipping ...") come from ctx.warn() → console.warn.
+// transaction, skipping ...") come from ctx.warn() → console.warn, as does
+// the s0.7.445 core memdb orphan-transaction info line ("skipped model
+// transactions for orphan documents ...").
 // Filter all of these to keep CLI output clean.
 const sdkNoisePattern =
-  /^(Generate new SessionId|Connected to server:|findfull model|.* measure slow findAll|.*measure slow findAll|Client: onConnect|no document found, failed to apply model transaction)/
+  /^(Generate new SessionId|Connected to server:|findfull model|.* measure slow findAll|.*measure slow findAll|Client: onConnect|no document found, failed to apply model transaction|skipped model transactions for orphan documents)/
 type ConsoleFn = (...args: unknown[]) => void
 const consoleObj = g.console as { log?: ConsoleFn; warn?: ConsoleFn; info?: ConsoleFn; error?: ConsoleFn }
 const wrapConsole = (orig: ConsoleFn | undefined): ConsoleFn => {
