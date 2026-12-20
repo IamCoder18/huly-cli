@@ -9,6 +9,11 @@ describe('transport identifiers', () => {
     expect(SPACE.DocumentRoot).toBe('document:space:Document')
   })
 
+  it('contains the s0.7.445 class identifiers', () => {
+    expect(CLASS.IssueTimer).toBe('tracker:class:IssueTimer')
+    expect(CLASS.WorkspaceNotificationTypeSetting).toBe('notification:class:WorkspaceNotificationTypeSetting')
+  })
+
   it('exposes exactly the five status categories', () => {
     expect(STATUS_CATEGORIES).toEqual(['UnStarted', 'ToDo', 'Active', 'Won', 'Lost'])
   })

@@ -22,6 +22,7 @@ import { pickProject } from '../auth/prompts.js'
 import { readEnv, isOpinionated } from '../auth/env.js'
 import { parseSet } from './project.parse.js'
 import { resolveProjectForCommand } from './_project-resolve.js'
+import { assertWritableKeys } from './_helpers.js'
 
 /**
  * Server-side ID of the classic tracker ProjectType. Note the typo:
@@ -39,6 +40,27 @@ type Project = Doc & {
   description?: string
   private?: boolean
   archived?: boolean
+  hoursPerDay?: number
+}
+
+/** Mirror of upstream `normalizeHoursPerDay`: values outside [0.01, 24] are "not configured". */
+export function normalizeHoursPerDay(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0.01 && value <= 24
+    ? value
+    : undefined
+}
+
+function parseHoursPerDay(value: number | undefined): number | undefined {
+  if (value === undefined) return undefined
+  const normalized = normalizeHoursPerDay(value)
+  if (normalized === undefined) {
+    throw new CliError(
+      ExitCode.Validation,
+      `--hours-per-day must be a number between 0.01 and 24 (got ${value})`,
+      'omit the flag for the server default (8h/day), or clear it with --unset hoursPerDay on update',
+    )
+  }
+  return normalized
 }
 
 type IssueStatus = Doc & {
@@ -102,16 +124,19 @@ export async function getProject(
     header(`Project — ${doc.name ?? '(unnamed)'}`, {
       subtitle: `created ${relTime(doc.createdOn as number | null)}`,
     })
-    kv([
+    const rows: Array<[string, string]> = [
       ['ID', C.emphasis(doc.identifier ?? '—')],
       ['Name', String(doc.name ?? '—')],
       ['Description', doc.description ? String(doc.description) : C.muted('(none)')],
       ['Archived', doc.archived ? C.warn('yes') : C.muted('no')],
       ['Private', doc.private ? C.warn('yes') : C.muted('no')],
       ['Members', doc.members != null ? C.muted(`${(doc.members as unknown[]).length}`) : C.muted('—')],
-      ['_id', C.id(String(doc._id))],
-      ['Space', C.id(String(doc._id))],
-    ])
+    ]
+    if ((doc as Project).hoursPerDay != null) {
+      rows.push(['Hours per day', String((doc as Project).hoursPerDay)])
+    }
+    rows.push(['_id', C.id(String(doc._id))], ['Space', C.id(String(doc._id))])
+    kv(rows)
   } finally {
     await client.close()
   }
@@ -122,6 +147,7 @@ export async function createProject(opts: {
   identifier?: string
   description?: string
   private?: boolean
+  hoursPerDay?: number
   json?: boolean
   ci?: boolean
   dryRun?: boolean
@@ -131,6 +157,7 @@ export async function createProject(opts: {
 }): Promise<void> {
   if (!opts.name) throw new CliError(ExitCode.Validation, 'missing --name')
   if (!opts.identifier) throw new CliError(ExitCode.Validation, 'missing --identifier (e.g. HULY)')
+  const hoursPerDay = parseHoursPerDay(opts.hoursPerDay)
   // The env var defaults to ON. --minimal OR HULY_OPINIONATED=0 both disable.
   const opinionated = !opts.minimal && isOpinionated()
   const client = await connectCli({ url: opts.url, workspace: opts.workspace })
@@ -161,6 +188,9 @@ export async function createProject(opts: {
     // defaults) picks a real IssueStatus on first use.
     defaultTimeReportDay: 0, // 0 = TimeReportDayType.PreviousWorkDay
     defaultAssignee: null,
+    // Working-day length (s0.7.445+): only sent when explicitly configured;
+    // omitted means the server default of 8h/day.
+    ...(hoursPerDay !== undefined ? { hoursPerDay } : {}),
   }
   // Opinionated default: pin the project type to the classic tracker
   // ProjectType. Without this, projects may be created without a `type`
@@ -244,6 +274,7 @@ export async function updateProject(
   opts: {
     set?: string[]
     unset?: string[]
+    hoursPerDay?: number
     json?: boolean
     ci?: boolean
     dryRun?: boolean
@@ -251,6 +282,7 @@ export async function updateProject(
     url?: string
   },
 ): Promise<void> {
+  const typedHoursPerDay = parseHoursPerDay(opts.hoursPerDay)
   const client = await connectCli({ url: opts.url, workspace: opts.workspace })
   try {
     const id = await resolveRef(ref, {
@@ -259,12 +291,39 @@ export async function updateProject(
     })
     const setOps = parseSet(opts.set ?? [])
     const unsetOps = opts.unset ?? []
+    assertWritableKeys(unsetOps)
+    const ops: Record<string, unknown> = {
+      ...setOps,
+      ...Object.fromEntries(unsetOps.map((k) => [k, null])),
+    }
+    // Typed --hours-per-day (s0.7.445+): mirror upstream hoursPerDayUpdate —
+    // no-op when unchanged, $unset when cleared, otherwise the new value.
+    if (opts.hoursPerDay !== undefined) {
+      const doc = (await client.findOne(CLASS.Project as Ref<Class<Project>>, {
+        _id: id as Ref<Project>,
+      })) as Project | undefined
+      const prev = normalizeHoursPerDay(doc?.hoursPerDay)
+      if (typedHoursPerDay !== undefined && typedHoursPerDay !== prev) {
+        ops.hoursPerDay = typedHoursPerDay
+      }
+    }
+    if (unsetOps.includes('hoursPerDay')) {
+      // Upstream clears via $unset (never write null/undefined for this field).
+      delete ops.hoursPerDay
+      ops.$unset = { hoursPerDay: true }
+    }
     // `--set field=null` is an explicit clear (we already coerce null in parseSet).
-    if (Object.keys(setOps).length === 0 && unsetOps.length === 0) {
-      throw new CliError(ExitCode.Validation, 'nothing to update', 'pass --set key=value or --unset key')
+    if (Object.keys(ops).length === 0) {
+      throw new CliError(
+        ExitCode.Validation,
+        'nothing to update',
+        'pass --set key=value, --unset key, or --hours-per-day',
+      )
     }
     if (opts.dryRun) {
-      console.log(`would update ${id}: set=${JSON.stringify(setOps)} unset=${JSON.stringify(unsetOps)}`)
+      console.log(
+        `would update ${id}: set=${JSON.stringify(setOps)} unset=${JSON.stringify(unsetOps)}${typedHoursPerDay !== undefined ? ` hoursPerDay=${typedHoursPerDay}` : ''}`,
+      )
       return
     }
     await withSpinner(
@@ -274,7 +333,7 @@ export async function updateProject(
           CLASS.Project as Ref<Class<Project>>,
           id as unknown as Ref<Space>,
           id as Ref<Project>,
-          { ...setOps, ...Object.fromEntries(unsetOps.map((k) => [k, null])) },
+          ops as never,
         ),
       opts,
     )

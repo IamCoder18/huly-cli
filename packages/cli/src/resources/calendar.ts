@@ -22,7 +22,7 @@ import {
 import { withSpinner } from '../output/progress.js'
 import { deleteDoc } from '../commands/dry-run.js'
 import { CliError, ExitCode } from '../output/errors.js'
-import { looksLikeRawMarkup, warnMarkdownFallback } from './_helpers.js'
+import { looksLikeRawMarkup, warnMarkdownFallback, fetchMarkupRead } from './_helpers.js'
 
 type CalendarDoc = Doc & {
   name: string
@@ -503,7 +503,8 @@ export async function getEvent(
     if ((opts.markdown || opts.rawMarkup) && doc.description) {
       try {
         const body = await withTimeout(
-          client.fetchMarkup(
+          fetchMarkupRead(
+            client,
             CLASS.Event as Ref<Class<Doc>>,
             doc._id,
             'description',
@@ -535,7 +536,7 @@ export async function getEvent(
         ? `${Math.round(((doc.dueDate as number) - (doc.date as number)) / 60000)} min`
         : '—'
     header(`Event — ${doc.title ?? '(untitled)'}`, { subtitle: `${start}${dur !== '—' ? ' · ' + dur : ''}` })
-    kv([
+    const rows: Array<[string, string]> = [
       ['ID', C.emphasis(String(doc._id))],
       ['Title', String(doc.title ?? '—')],
       ['Calendar', String(doc.calendar ?? '—')],
@@ -546,6 +547,10 @@ export async function getEvent(
       ['Visibility', doc.visibility ?? C.muted('default')],
       ['Status', String(doc.status ?? '—')],
       ['Location', String(doc.location ?? '—')],
+    ]
+    const conferenceLink = (doc as { importedConferenceLink?: string }).importedConferenceLink
+    if (conferenceLink) rows.push(['Conference', String(conferenceLink)])
+    rows.push(
       [
         'Participants',
         Array.isArray(doc.participants) && (doc.participants as unknown[]).length > 0
@@ -564,7 +569,8 @@ export async function getEvent(
           ? `${isoDate(doc.createdOn)} (${relTime(doc.createdOn as number | null)})`
           : C.muted('—'),
       ],
-    ])
+    )
+    kv(rows)
     if (doc.description && doc.description !== '' && !opts.markdown) {
       console.log()
       console.log(C.emphasis('Description'))

@@ -1,6 +1,15 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { fakePlatformClient, type FakePlatformClient } from '../__tests__/fakePlatformClient.js'
-import { listTimeEntries, logTime, deleteTimeEntries, timeReport } from './time.js'
+import {
+  listTimeEntries,
+  logTime,
+  deleteTimeEntries,
+  timeReport,
+  startTimer,
+  stopTimer,
+  discardTimer,
+  getTimerReportHours,
+} from './time.js'
 import { ExitCode } from '../output/errors.js'
 
 const mockClient = vi.hoisted(() => ({ current: null as FakePlatformClient | null }))
@@ -98,6 +107,88 @@ describe('deleteTimeEntries', () => {
     } as never)
     await deleteTimeEntries(['ts-1'], { yes: true })
     expect(mockClient.current!.state.collectionRemoves.length).toBe(1)
+  })
+})
+
+describe('issue timers', () => {
+  const seedIssueAndSpace = () => {
+    mockClient.current!.state.docs.push({ _id: 'i-1', space: 'p-1', identifier: 'TSK-1' } as never)
+    mockClient.current!.state.docs.push({
+      _id: 'ps-1',
+      _class: 'contact:class:PersonSpace',
+      space: 'ps-1',
+      members: ['acc-1'],
+    } as never)
+  }
+  const seedTimer = (over: Record<string, unknown> = {}) => {
+    mockClient.current!.state.docs.push({
+      _id: 'acc-1',
+      _class: 'tracker:class:IssueTimer',
+      space: 'ps-1',
+      issueId: 'i-1',
+      identifier: 'TSK-1',
+      reportId: 'rep-1',
+      startedAt: Date.now() - 3600_000,
+      ...over,
+    } as never)
+  }
+
+  it('rounds report hours like upstream (nearest minute, 1min minimum)', () => {
+    expect(getTimerReportHours(0, 0)).toBe(0)
+    expect(getTimerReportHours(0, 30_000)).toBe(0.017)
+    expect(getTimerReportHours(0, 3600_000)).toBe(1)
+    expect(getTimerReportHours(1000, 0)).toBe(0)
+  })
+
+  it('startTimer creates the timer in the PersonSpace keyed by account uuid', async () => {
+    seedIssueAndSpace()
+    await startTimer({ issue: 'i-1', json: true })
+    const c = mockClient.current!
+    expect(c.state.createCalls.length).toBe(1)
+    expect(c.state.createCalls[0]!._class).toBe('tracker:class:IssueTimer')
+    expect(c.state.createCalls[0]!.space).toBe('ps-1')
+    expect(c.state.createCalls[0]!.objectId).toBe('acc-1')
+    expect(c.state.createCalls[0]!.attrs.identifier).toBe('TSK-1')
+    expect(c.state.createCalls[0]!.attrs.reportId).toBeTruthy()
+  })
+
+  it('startTimer conflicts when a timer is already running', async () => {
+    seedIssueAndSpace()
+    seedTimer()
+    await expect(startTimer({ issue: 'i-1' })).rejects.toMatchObject({ code: ExitCode.Conflict })
+  })
+
+  it('stopTimer logs a report under the pre-allocated reportId and removes the timer', async () => {
+    seedIssueAndSpace()
+    seedTimer()
+    await stopTimer({ description: 'worked', json: true })
+    const c = mockClient.current!
+    expect(c.state.collectionAdds.length).toBe(1)
+    expect(c.state.collectionAdds[0]!.id).toBe('rep-1')
+    expect(c.state.collectionAdds[0]!.collection).toBe('reports')
+    expect(c.state.collectionAdds[0]!.attrs.value).toBeCloseTo(1, 2)
+    expect(c.state.collectionAdds[0]!.attrs.description).toBe('worked')
+    expect(c.state.removeCalls.some((r) => String(r.id) === 'acc-1')).toBe(true)
+  })
+
+  it('stopTimer discards instead of logging when elapsed rounds to zero', async () => {
+    seedIssueAndSpace()
+    seedTimer({ startedAt: Date.now() + 60_000 })
+    await stopTimer({ json: true })
+    const c = mockClient.current!
+    expect(c.state.collectionAdds.length).toBe(0)
+    expect(c.state.removeCalls.some((r) => String(r.id) === 'acc-1')).toBe(true)
+  })
+
+  it('stopTimer throws NotFound when no timer exists', async () => {
+    await expect(stopTimer({})).rejects.toMatchObject({ code: ExitCode.NotFound })
+  })
+
+  it('discardTimer removes the timer', async () => {
+    seedIssueAndSpace()
+    seedTimer()
+    await discardTimer({ json: true })
+    expect(mockClient.current!.state.removeCalls.length).toBe(1)
   })
 })
 

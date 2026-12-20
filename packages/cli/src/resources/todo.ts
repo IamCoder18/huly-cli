@@ -19,7 +19,11 @@ import {
 import { withSpinner } from '../output/progress.js'
 import { CliError, ExitCode } from '../output/errors.js'
 import { readEnv } from '../auth/env.js'
-import { resolveEmailToLocalId, type ResolveOpts } from './_helpers.js'
+import { resolveEmailToLocalId, fetchMarkupRead, type ResolveOpts } from './_helpers.js'
+import { resolveWorkspace } from '../transport/sdk.js'
+import textCorePkg from '@hcengineering/text-core'
+
+const { markupToJSON: todoMarkupToJSON, jsonToMarkup: todoJsonToMarkup } = textCorePkg
 
 type ToDo = Doc & {
   title: string
@@ -384,7 +388,8 @@ export async function getAction(ref: string, opts: GetActionOpts = {}): Promise<
     if (opts.markdown && doc.description) {
       try {
         const body = await withTimeout(
-          client.fetchMarkup(
+          fetchMarkupRead(
+            client,
             TODO_CLASS as Ref<Class<Doc>>,
             doc._id,
             'description',
@@ -910,6 +915,225 @@ export async function unscheduleAction(
       }
     }
     console.log(`unscheduled: ${removed}, skipped: ${skipped}`)
+  } finally {
+    await client.close()
+  }
+}
+
+// ---- plan message in planner (time.action.PlanMessage, s0.7.445+) ----
+
+type MarkupNodeLike = {
+  type: string
+  content?: MarkupNodeLike[]
+  attrs?: Record<string, unknown>
+  text?: string
+  [k: string]: unknown
+}
+
+/**
+ * Port of upstream `getMessageToDoContent`: plain first-line title
+ * (≤100 chars) and a description holding only the source message link.
+ */
+export function getMessageToDoContent(
+  messageMarkup: string,
+  link: string,
+  fallback = 'ToDo',
+): { title: string; description: string } {
+  const getText = (node: MarkupNodeLike): string => {
+    if (node.type === 'hardBreak' || node.type === 'hard_break') return '\n'
+    if (node.type === 'reference') return String(node.attrs?.label ?? '')
+    const text = node.text ?? (node.content ?? []).map(getText).join('')
+    return ['paragraph', 'heading', 'codeBlock', 'code_block'].includes(node.type) ? `${text}\n` : text
+  }
+  const firstLine =
+    getText(todoMarkupToJSON(messageMarkup) as MarkupNodeLike)
+      .trim()
+      .split(/\r?\n/, 1)[0]
+      .trim() || fallback
+  const characters = Array.from(firstLine)
+  const title = characters.length > 100 ? `${characters.slice(0, 100).join('').trimEnd()}…` : firstLine
+  return {
+    title,
+    description: todoJsonToMarkup({
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: link,
+              marks: [{ type: 'link', attrs: { href: link } }],
+            },
+          ],
+        },
+      ],
+    } as never),
+  }
+}
+
+export interface PlanFromMessageOpts {
+  fromMessage?: string
+  title?: string
+  start?: string
+  due?: string
+  duration?: number
+  dryRun?: boolean
+  minimal?: boolean
+  json?: boolean
+  ci?: boolean
+  workspace?: string
+  url?: string
+}
+
+async function resolveMessageDoc(
+  client: Awaited<ReturnType<typeof connectCli>>,
+  ref: string,
+): Promise<Doc & { message: string }> {
+  const classes = [
+    'chunter:class:ChatMessage',
+    'chunter:class:ThreadMessage',
+    'activity:class:ActivityMessage',
+  ]
+  for (const cls of classes) {
+    try {
+      const id = await resolveRef(ref, { client, classId: cls as Ref<Class<Doc>> })
+      const doc = (await client.findOne(cls as Ref<Class<Doc>>, { _id: id })) as
+        | (Doc & { message?: unknown })
+        | undefined
+      if (doc && typeof doc.message === 'string') return doc as Doc & { message: string }
+    } catch {
+      // try the next message class
+    }
+    const raw = (await client
+      .findOne(cls as Ref<Class<Doc>>, { _id: ref as Ref<Doc> })
+      .catch(() => undefined)) as (Doc & { message?: unknown }) | undefined
+    if (raw && typeof raw.message === 'string') return raw as Doc & { message: string }
+  }
+  throw new CliError(ExitCode.NotFound, `message ${ref} not found`)
+}
+
+/**
+ * Create a private planner ToDo (+ WorkSlot) from a chat message, mirroring
+ * upstream `createMessageToDo`. Defaults match the web popup: planned for
+ * 1h from now, 30-minute duration.
+ */
+export async function createActionFromMessage(opts: PlanFromMessageOpts): Promise<void> {
+  if (!opts.fromMessage) {
+    throw new CliError(
+      ExitCode.Validation,
+      'missing --from-message',
+      'pass --from-message <ref> to plan a message',
+    )
+  }
+  const durationMinutes = opts.duration ?? 30
+  if (!Number.isFinite(durationMinutes) || durationMinutes <= 0) {
+    throw new CliError(
+      ExitCode.Validation,
+      `--duration must be a positive number of minutes (got ${opts.duration})`,
+    )
+  }
+  const client = await connectCli({ url: opts.url, workspace: opts.workspace })
+  try {
+    const message = await resolveMessageDoc(client, opts.fromMessage)
+    const base = (opts.url ?? readEnv().url ?? '').replace(/\/$/, '')
+    const workspace = await resolveWorkspace({ url: opts.url, workspace: opts.workspace }).catch(
+      () => readEnv().workspace ?? '',
+    )
+    const msgClass = String(message._class)
+    const isThread = msgClass === 'chunter:class:ThreadMessage'
+    const targetClass = String((message as { attachedToClass?: string }).attachedToClass ?? '')
+    const targetId = String((message as { attachedTo?: string }).attachedTo ?? '')
+    const threadParent = isThread ? `/${targetId}` : ''
+    const link = `${base}/workbench/${workspace}/chunter/${encodeURIComponent(`${targetClass}/${targetId}`)}${threadParent}?message=${message._id}`
+
+    const content = getMessageToDoContent(message.message, link)
+    const title = opts.title ?? content.title
+    const { ref: user } = await resolveEmployeeId(client, undefined, {
+      url: opts.url,
+      workspace: opts.workspace,
+    })
+    const account = await client.getAccount()
+    const startMs =
+      opts.start || opts.due
+        ? parseDate(opts.start ?? opts.due!, opts.start ? '--start' : '--due')
+        : Date.now() + 60 * 60 * 1000
+    const dueMs = startMs + durationMinutes * 60 * 1000
+    const calendarRef =
+      account.primarySocialId !== undefined
+        ? await resolvePrimaryCalendar(client, account.primarySocialId, account.uuid)
+        : (`${account.uuid}_calendar` as Ref<Doc>)
+
+    const todoData: Record<string, unknown> = {
+      title,
+      description: content.description,
+      dueDate: dueMs,
+      user,
+      attachedSpace: message.space,
+      visibility: 'private',
+      workslots: 0,
+      priority: 'NoPriority',
+      doneOn: null,
+      rank: '0|aaaaa:',
+    }
+    const slotData: Record<string, unknown> = {
+      title,
+      description: content.description,
+      date: startMs,
+      dueDate: dueMs,
+      participants: [user],
+      calendar: calendarRef,
+      blockTime: true,
+      allDay: false,
+      access: 'owner',
+      visibility: 'freeBusy',
+      reminders: [],
+      user: account.primarySocialId,
+      eventId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    }
+    if (opts.dryRun) {
+      console.log('would create planner item from message:')
+      console.log(
+        JSON.stringify(
+          {
+            _class: TODO_CLASS,
+            space: TODO_SPACE,
+            attachedTo: 'time:ids:NotAttached',
+            attachedToClass: TODO_CLASS,
+            collection: 'todos',
+            data: todoData,
+            workslot: slotData,
+          },
+          null,
+          2,
+        ),
+      )
+      return
+    }
+    const todoId = await withSpinner('Planning message…', () =>
+      client.addCollection(
+        TODO_CLASS,
+        TODO_SPACE,
+        'time:ids:NotAttached' as Ref<Doc>,
+        TODO_CLASS,
+        'todos',
+        todoData as never,
+      ),
+    )
+    const slotId = await client.addCollection(
+      WORKSLOT_CLASS,
+      CALENDAR_SPACE,
+      todoId as Ref<Doc>,
+      TODO_CLASS,
+      'workslots',
+      slotData as never,
+    )
+    invalidateIndex(client, TODO_CLASS)
+    if (shouldJson({ json: opts.json, ci: opts.ci })) {
+      json({ _id: todoId, workSlotId: slotId, ...todoData })
+      return
+    }
+    success('planned message', title, todoId)
   } finally {
     await client.close()
   }

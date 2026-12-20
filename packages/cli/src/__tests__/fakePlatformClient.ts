@@ -152,6 +152,12 @@ export function fakePlatformClient(options: FakePlatformOptions = {}): FakePlatf
         }
         continue
       }
+      // Mongo-style: scalar query value matches array fields by containment
+      // (e.g. PersonSpace { members: accountUuid }).
+      if (Array.isArray(doc[k])) {
+        if (!(doc[k] as unknown[]).includes(v)) return false
+        continue
+      }
       if (doc[k] !== v) return false
     }
     return true
@@ -211,8 +217,9 @@ export function fakePlatformClient(options: FakePlatformOptions = {}): FakePlatf
       attachedToClass: Ref<Class<Doc>>,
       collection: string,
       attrs: Record<string, unknown>,
+      explicitId?: string,
     ) => {
-      const newId = `coll-${++createSeq}`
+      const newId = explicitId ?? `coll-${++createSeq}`
       state.collectionAdds.push({
         _class: cls,
         space,

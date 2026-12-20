@@ -10,6 +10,8 @@ import {
   deleteActions,
   scheduleAction,
   unscheduleAction,
+  createActionFromMessage,
+  getMessageToDoContent,
 } from './todo.js'
 import { CliError, ExitCode } from '../output/errors.js'
 
@@ -17,6 +19,7 @@ const mockClient = vi.hoisted(() => ({ current: null as FakePlatformClient | nul
 
 vi.mock('../transport/sdk.js', () => ({
   connectCli: vi.fn(async () => mockClient.current),
+  resolveWorkspace: vi.fn(async () => 'testws'),
   connectAccountCli: vi.fn(async () => ({
     getSocialIds: vi.fn(async () => [{ isPrimary: true, value: 'me@example.com' }]),
     getPerson: vi.fn(async () => ({ uuid: 'me-uuid', primarySocialId: 'social-1' })),
@@ -284,6 +287,56 @@ describe('scheduleAction / unscheduleAction', () => {
     } as never)
     await expect(unscheduleAction('t-1', {})).rejects.toMatchObject({ code: ExitCode.Validation })
   })
+  it('getMessageToDoContent derives a first-line title and link-only description', () => {
+    const markup = JSON.stringify({
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Please review the plan' }] },
+        { type: 'paragraph', content: [{ type: 'text', text: 'second line' }] },
+      ],
+    })
+    const out = getMessageToDoContent(markup, 'http://huly/workbench/ws/chunter/x?message=m1')
+    expect(out.title).toBe('Please review the plan')
+    expect(out.description).toContain('http://huly/workbench/ws/chunter/x?message=m1')
+  })
+
+  it('createActionFromMessage creates a private todo plus workslot', async () => {
+    seedPerson()
+    const messageMarkup = JSON.stringify({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Ship the thing' }] }],
+    })
+    mockClient.current!.state.docs.push({
+      _id: 'm-1',
+      _class: 'chunter:class:ChatMessage',
+      space: 'ch-1',
+      attachedTo: 'ch-1',
+      attachedToClass: 'chunter:class:Channel',
+      message: messageMarkup,
+    } as never)
+    await createActionFromMessage({
+      fromMessage: 'm-1',
+      start: '2026-01-01T10:00:00Z',
+      duration: 45,
+      json: true,
+    })
+    const c = mockClient.current!
+    expect(c.state.collectionAdds.length).toBe(2)
+    const todo = c.state.collectionAdds[0]!
+    expect(todo._class).toBe('time:class:ToDo')
+    expect(todo.parent).toBe('time:ids:NotAttached')
+    expect(todo.attrs.title).toBe('Ship the thing')
+    expect(todo.attrs.visibility).toBe('private')
+    const slot = c.state.collectionAdds[1]!
+    expect(slot._class).toBe('time:class:WorkSlot')
+    expect(slot.collection).toBe('workslots')
+    expect(Number(slot.attrs.dueDate) - Number(slot.attrs.date)).toBe(45 * 60 * 1000)
+  })
+
+  it('createActionFromMessage requires --from-message', async () => {
+    await expect(createActionFromMessage({})).rejects.toMatchObject({ code: ExitCode.Validation })
+  })
+
   it('unscheduleAction removes a single slot', async () => {
     seedPerson()
     mockClient.current!.state.docs.push({

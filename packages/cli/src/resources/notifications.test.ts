@@ -21,6 +21,9 @@ import {
   unsubscribe,
   listSettings,
   updateSetting,
+  listWorkspaceSettings,
+  updateWorkspaceSetting,
+  workspaceNotificationSettingId,
 } from './notifications.js'
 import { CliError, ExitCode } from '../output/errors.js'
 
@@ -255,5 +258,54 @@ describe('Subscriptions / Settings', () => {
     } as never)
     await updateSetting({ provider: 'p-1', type: 't-1', enabled: false })
     expect(mockClient.current!.state.collectionAdds.length).toBe(1)
+  })
+})
+
+describe('workspace notification settings', () => {
+  it('uses the deterministic upstream id', () => {
+    expect(workspaceNotificationSettingId('prov-1', 'type-1')).toBe('prov-1-type-1')
+  })
+
+  it('creates with the deterministic id in the Workspace space', async () => {
+    await updateWorkspaceSetting({ provider: 'prov-1', type: 'type-1', enabled: false })
+    const c = mockClient.current!
+    expect(c.state.createCalls.length).toBe(1)
+    expect(c.state.createCalls[0]!._class).toBe('notification:class:WorkspaceNotificationTypeSetting')
+    expect(c.state.createCalls[0]!.space).toBe('core:space:Workspace')
+    expect(c.state.createCalls[0]!.objectId).toBe('prov-1-type-1')
+    expect(c.state.createCalls[0]!.attrs).toMatchObject({
+      attachedTo: 'prov-1',
+      type: 'type-1',
+      enabled: false,
+    })
+  })
+
+  it('updates the existing workspace setting', async () => {
+    mockClient.current!.state.docs.push({
+      _id: 'prov-1-type-1',
+      _class: 'notification:class:WorkspaceNotificationTypeSetting',
+      attachedTo: 'prov-1',
+      type: 'type-1',
+      enabled: true,
+      space: 'core:space:Workspace',
+    } as never)
+    await updateWorkspaceSetting({ provider: 'prov-1', type: 'type-1', enabled: false })
+    const c = mockClient.current!
+    expect(c.state.createCalls.length).toBe(0)
+    expect(c.state.updateCalls[0]!.ops).toEqual({ enabled: false })
+  })
+
+  it('lists workspace settings as JSON', async () => {
+    mockClient.current!.state.docs.push({
+      _id: 'prov-1-type-1',
+      _class: 'notification:class:WorkspaceNotificationTypeSetting',
+      attachedTo: 'prov-1',
+      type: 'type-1',
+      enabled: true,
+      space: 'core:space:Workspace',
+    } as never)
+    await listWorkspaceSettings({ json: true })
+    const out = (console.log as unknown as { mock: { calls: unknown[][] } }).mock.calls.at(-1)?.[0]
+    expect(JSON.parse(String(out)).length).toBe(1)
   })
 })

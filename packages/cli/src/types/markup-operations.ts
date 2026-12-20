@@ -27,8 +27,21 @@ export interface MarkupClient {
     objectId: Ref<Doc>,
     objectAttr: string,
     markup: string,
-    format: 'markup' | 'markdown' | 'html',
+    format: 'markup' | 'markdown' | 'html' | 'raw',
   ) => Promise<string>
+  /**
+   * Public `MarkupOperations.updateMarkup(class, id, attr, value, format)`
+   * added in newer `@hcengineering/api-client` versions (post-0.7.423).
+   * Optional: the pinned SDK does not expose it, so callers must
+   * feature-detect and fall back to `collaborator.updateMarkup`.
+   */
+  updateMarkup?: (
+    objectClass: Ref<Class<Doc>>,
+    objectId: Ref<Doc>,
+    objectAttr: string,
+    markup: string,
+    format: 'markup' | 'markdown' | 'html' | 'raw',
+  ) => Promise<void>
   collaborator: CollaboratorClient
 }
 

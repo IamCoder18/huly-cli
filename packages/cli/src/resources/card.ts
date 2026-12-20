@@ -23,6 +23,7 @@ import {
   looksLikeRawMarkup,
   warnMarkdownFallback,
   readBodyText,
+  fetchMarkupRead,
 } from './_helpers.js'
 
 type CardDoc = Doc & {
@@ -365,7 +366,8 @@ export async function getCard(
     if ((opts.markdown || opts.rawMarkup) && doc.content) {
       try {
         const body = await withTimeout(
-          client.fetchMarkup(
+          fetchMarkupRead(
+            client,
             CLASS.Card as Ref<Class<Doc>>,
             doc._id,
             'content',

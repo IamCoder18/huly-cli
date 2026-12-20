@@ -12,6 +12,7 @@ import {
   updateDocument,
   deleteDocuments,
   listSnapshots,
+  restoreSnapshot,
   listInlineComments,
 } from './document.js'
 import { ExitCode } from '../output/errors.js'
@@ -176,6 +177,80 @@ describe('documents', () => {
     const out = (console.log as unknown as { mock: { calls: unknown[][] } }).mock.calls.at(-1)?.[0]
     expect(JSON.parse(String(out)).length).toBe(1)
   })
+  it('restoreSnapshot backs up current content then writes snapshot markup', async () => {
+    mockClient.current!.state.docs.push({
+      _id: 'd-1',
+      _class: 'document:class:Document',
+      title: 'Doc',
+      space: 'ts-1',
+      content: 'blob-current',
+      lockedBy: null,
+    } as never)
+    mockClient.current!.state.docs.push({
+      _id: 's-1',
+      _class: 'document:class:DocumentSnapshot',
+      title: 'v1',
+      space: 'ts-1',
+      content: 'blob-snap',
+      parent: 'd-1',
+    } as never)
+    await restoreSnapshot('d-1', { snapshotId: 's-1', json: true })
+    const c = mockClient.current!
+    // Backup snapshot created (its own blob upload via markup.uploadMarkup).
+    expect(c.state.createCalls.some((x) => x._class === 'document:class:DocumentSnapshot')).toBe(true)
+    expect(c.uploadMarkupCalls.length).toBeGreaterThanOrEqual(1)
+    // Snapshot markup written to the document content collab id.
+    expect(c.markup.collaborator.updateMarkup).toHaveBeenCalledWith(
+      expect.objectContaining({ objectId: 'd-1', objectAttr: 'content' }),
+      expect.any(String),
+    )
+  })
+
+  it('restoreSnapshot rejects a snapshot of another document and locked docs', async () => {
+    mockClient.current!.state.docs.push({
+      _id: 'd-1',
+      _class: 'document:class:Document',
+      title: 'Doc',
+      space: 'ts-1',
+      content: 'blob-current',
+      lockedBy: null,
+    } as never)
+    mockClient.current!.state.docs.push({
+      _id: 's-2',
+      _class: 'document:class:DocumentSnapshot',
+      title: 'other',
+      space: 'ts-1',
+      content: 'blob-snap',
+      parent: 'd-other',
+    } as never)
+    await expect(restoreSnapshot('d-1', { snapshotId: 's-2' })).rejects.toMatchObject({
+      code: ExitCode.Validation,
+    })
+  })
+
+  it('restoreSnapshot dry-run writes nothing', async () => {
+    mockClient.current!.state.docs.push({
+      _id: 'd-1',
+      _class: 'document:class:Document',
+      title: 'Doc',
+      space: 'ts-1',
+      content: 'blob-current',
+      lockedBy: null,
+    } as never)
+    mockClient.current!.state.docs.push({
+      _id: 's-1',
+      _class: 'document:class:DocumentSnapshot',
+      title: 'v1',
+      space: 'ts-1',
+      content: 'blob-snap',
+      parent: 'd-1',
+    } as never)
+    await restoreSnapshot('d-1', { snapshotId: 's-1', dryRun: true })
+    const c = mockClient.current!
+    expect(c.markup.collaborator.updateMarkup).not.toHaveBeenCalled()
+    expect(c.state.createCalls.length).toBe(0)
+  })
+
   it('listInlineComments filters by attachedTo', async () => {
     mockClient.current!.state.docs.push({
       _id: 'd-1',

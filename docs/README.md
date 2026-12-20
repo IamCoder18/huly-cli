@@ -50,6 +50,9 @@ root and links here for anything beyond install + quickstart.
   `HULY_*` var, credential file locations, reset recipe
 - [Model surface](reference/model.md) — class ID reference and
   plugin/surface map
+- [Platform 0.7.445 update findings](reference/platform-0.7.445-update-findings.md)
+  — audit of `s0.7.426..s0.7.445` and the CLI changes needed for full
+  compatibility
 
 ## Advanced
 

@@ -107,6 +107,70 @@ export async function accountClient(url: string, token?: string): Promise<Accoun
   return getClient(accountsUrl, token)
 }
 
+export interface LoginCapabilities {
+  signUpEnabled?: boolean
+  guestLoginAvailable?: boolean
+  otpLoginEnabled?: boolean
+  workspaceCreationAllowed?: boolean
+}
+
+/**
+ * Fetch server login/signup policy via the `getLoginCapabilities` account
+ * RPC (added server-side in s0.7.445; the pinned 0.7.423 `AccountClient`
+ * type does not expose it, so this goes through the raw `rpc` surface).
+ * Returns `undefined` when the server/SDK does not support the RPC, so
+ * callers can treat "unknown" as "no preflight" instead of failing.
+ */
+export async function getLoginCapabilities(
+  url: string,
+  token?: string,
+): Promise<LoginCapabilities | undefined> {
+  try {
+    const c = (await accountClient(url, token)) as unknown as {
+      rpc?: (req: { method: string; params: Record<string, unknown> }) => Promise<unknown>
+      _rpc?: (req: { method: string; params: Record<string, unknown> }) => Promise<unknown>
+    }
+    const rpc = c.rpc ?? (typeof c._rpc === 'function' ? c._rpc.bind(c) : undefined)
+    if (rpc === undefined) return undefined
+    const res = (await rpc({ method: 'getLoginCapabilities', params: {} })) as
+      | (LoginCapabilities & Record<string, unknown>)
+      | undefined
+    if (res === undefined || res === null || typeof res !== 'object') return undefined
+    return {
+      signUpEnabled: res.signUpEnabled,
+      guestLoginAvailable: res.guestLoginAvailable,
+      otpLoginEnabled: res.otpLoginEnabled,
+      workspaceCreationAllowed: res.workspaceCreationAllowed,
+    }
+  } catch {
+    // Older servers (or gateways) may not implement the RPC — preflight is
+    // best-effort UX; the server still enforces policy on the real call.
+    return undefined
+  }
+}
+
+export async function assertSignUpEnabled(url: string): Promise<void> {
+  const caps = await getLoginCapabilities(url)
+  if (caps?.signUpEnabled === false) {
+    throw new CliError(
+      ExitCode.Auth,
+      'sign-up is disabled on this server',
+      'this server has DISABLE_SIGNUP set — ask an administrator for an invite instead',
+    )
+  }
+}
+
+export async function assertWorkspaceCreationAllowed(url: string, token?: string): Promise<void> {
+  const caps = await getLoginCapabilities(url, token)
+  if (caps?.workspaceCreationAllowed === false) {
+    throw new CliError(
+      ExitCode.Auth,
+      'workspace creation is restricted on this server',
+      'this server only allows platform administrators to create workspaces (WORKSPACE_CREATION=admin) — ask an administrator to create one and invite you',
+    )
+  }
+}
+
 export async function login(
   url: string,
   email: string,
@@ -143,6 +207,9 @@ export async function signUpAndCache(
   firstName: string,
   lastName: string,
 ): Promise<{ token: string; account: string }> {
+  // Preflight server policy (DISABLE_SIGNUP) before attempting account
+  // creation so a disabled-signup server fails with a clear message.
+  await assertSignUpEnabled(url)
   const c = await accountClient(url)
   // signUp returns a usable session token in the same call (selfhost), so
   // we can cache immediately. The original code discarded it and
@@ -188,6 +255,8 @@ export async function createWorkspace(
   email: string,
   workspaceName: string,
 ): Promise<CreateWorkspaceResult> {
+  // Preflight server policy (WORKSPACE_CREATION=admin) before creating.
+  await assertWorkspaceCreationAllowed(url, token)
   const c = await accountClient(url, token)
   const result = await c.createWorkspace(workspaceName)
   if (!result.token) {

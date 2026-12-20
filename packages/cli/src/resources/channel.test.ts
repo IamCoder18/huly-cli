@@ -17,6 +17,8 @@ import {
   createDm,
   sendDmMessage,
   listDmMessages,
+  buildQuoteMarkup,
+  getMessageIssueData,
 } from './channel.js'
 import { CliError, ExitCode } from '../output/errors.js'
 
@@ -24,6 +26,7 @@ const mockClient = vi.hoisted(() => ({ current: null as FakePlatformClient | nul
 
 vi.mock('../transport/sdk.js', () => ({
   connectCli: vi.fn(async () => mockClient.current),
+  resolveWorkspace: vi.fn(async () => 'testws'),
   connectAccountCli: vi.fn(async () => ({
     getSocialIds: vi.fn(async () => [{ isPrimary: true, value: 'me@example.com' }]),
     getPerson: vi.fn(async () => ({ uuid: 'me-uuid' })),
@@ -248,6 +251,76 @@ describe('listDms / createDm / sendDmMessage / listDmMessages', () => {
     await sendDmMessage('dm-1', { body: '<p>hi</p>' })
     expect(mockClient.current!.state.collectionAdds.length).toBe(1)
   })
+  it('buildQuoteMarkup wraps up to 3 blocks with attribution and link', () => {
+    const markup = JSON.stringify({
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'hello there' }] },
+        { type: 'image', attrs: { src: 'x.png' } },
+      ],
+    })
+    const out = buildQuoteMarkup(markup, 'Jane wrote:', 'http://h/src', 'Show original')
+    const parsed = JSON.parse(out)
+    expect(parsed.content[0].type).toBe('blockquote')
+    expect(JSON.stringify(parsed)).toContain('Jane wrote:')
+    expect(JSON.stringify(parsed)).toContain('hello there')
+    // Images are sanitized out of quotes upstream.
+    expect(JSON.stringify(parsed)).not.toContain('x.png')
+    expect(parsed.content[1].content).toEqual([])
+  })
+
+  it('getMessageIssueData derives title and appends the source link', () => {
+    const markup = JSON.stringify({
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Fix the login bug' },
+            { type: 'reference', attrs: { label: '@bob' } },
+          ],
+        },
+      ],
+    })
+    const out = getMessageIssueData(markup, 'http://h/src')
+    expect(out.title).toBe('Fix the login bug@bob')
+    expect(out.description).toContain('http://h/src')
+    expect(out.description).toContain('Source message')
+  })
+
+  it('sendChannelMessage --quote prepends a quote block', async () => {
+    channelFixture()
+    const quotedMarkup = JSON.stringify({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'original text' }] }],
+    })
+    mockClient.current!.state.docs.push({
+      _id: 'm-orig',
+      _class: 'chunter:class:ChatMessage',
+      space: 'ch-1',
+      attachedTo: 'ch-1',
+      attachedToClass: 'chunter:class:Channel',
+      collection: 'messages',
+      message: quotedMarkup,
+      createdBy: 'p-other',
+    } as never)
+    mockClient.current!.state.docs.push({
+      _id: 'p-other',
+      _class: 'contact:class:Person',
+      name: 'Jane Doe',
+      space: 'contacts',
+    } as never)
+    await sendChannelMessage('ch-1', { body: '<p>my reply</p>', quote: 'm-orig' })
+    const c = mockClient.current!
+    expect(c.state.collectionAdds.length).toBe(1)
+    const sent = String(c.state.collectionAdds[0]!.attrs.message)
+    expect(sent).toContain('blockquote')
+    expect(sent).toContain('Jane Doe wrote:')
+    expect(sent).toContain('original text')
+    expect(sent).toContain('my reply')
+    expect(sent.indexOf('blockquote')).toBeLessThan(sent.indexOf('my reply'))
+  })
+
   it('listDmMessages filters by attachedTo', async () => {
     mockClient.current!.state.docs.push({ _id: 'dm-1', name: 'dm' } as never)
     mockClient.current!.state.docs.push({

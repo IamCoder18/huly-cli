@@ -79,8 +79,19 @@ export async function deleteDoc<T extends Doc>(
         objectAttr: attr,
       }
       const ops = (client as unknown as PlatformClientWithMarkup).markup
-      if (ops?.collaborator?.updateMarkup !== undefined) {
-        await ops.collaborator.updateMarkup(collabId, '{"type":"doc","content":[{"type":"paragraph"}]}')
+      const emptyDoc = '{"type":"doc","content":[{"type":"paragraph"}]}'
+      // Prefer the public MarkupOperations.updateMarkup on newer SDKs;
+      // fall back to the collaborator hack on the pinned 0.7.423 SDK.
+      if (typeof ops?.updateMarkup === 'function') {
+        await ops.updateMarkup(
+          collabId.objectClass,
+          collabId.objectId,
+          collabId.objectAttr,
+          emptyDoc,
+          'markup',
+        )
+      } else if (ops?.collaborator?.updateMarkup !== undefined) {
+        await ops.collaborator.updateMarkup(collabId, emptyDoc)
       }
     } catch {
       // best-effort; failures here don't block the delete

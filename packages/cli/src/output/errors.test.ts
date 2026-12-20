@@ -66,6 +66,18 @@ describe('CliError and handleError', () => {
       expect(() => handleError(new Error('ERROR: platform:status:WorkspaceNotFound {}'))).toThrow('exit:2')
     })
 
+    it('maps OtpLocked (OTP attempt limiting) to RateLimited', () => {
+      expect(() => handleError({ status: { code: 'platform:status:OtpLocked' }, message: 'locked' })).toThrow(
+        'exit:5',
+      )
+      expect(() => handleError(new Error('ERROR: platform:status:OtpLocked {}'))).toThrow('exit:5')
+    })
+
+    it('maps non-JSON gateway failures to Server, not Generic', () => {
+      expect(() => handleError(new Error('Failed to fetch: 502 Bad Gateway'))).toThrow('exit:7')
+      expect(() => handleError(new Error('Failed to fetch: 503 Service Unavailable'))).toThrow('exit:7')
+    })
+
     it('does not misclassify an unmapped status code', () => {
       expect(() => handleError({ status: { code: 'platform:status:SomethingElse' }, message: 'x' })).toThrow(
         'exit:1',

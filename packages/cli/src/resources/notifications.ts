@@ -16,6 +16,7 @@ import {
 } from '../output/format.js'
 import { withSpinner } from '../output/progress.js'
 import { CliError, ExitCode } from '../output/errors.js'
+import { CLASS, SPACE } from '../transport/identifiers.js'
 
 type InboxNotification = Doc & {
   user: string
@@ -63,6 +64,21 @@ const CONTEXT_CLASS = 'notification:class:DocNotifyContext' as Ref<Class<DocNoti
 const TYPE_CLASS = 'notification:class:NotificationType' as Ref<Class<NotificationType>>
 const PROVIDER_CLASS = 'notification:class:NotificationProvider' as Ref<Class<NotificationProvider>>
 const TYPE_SETTING_CLASS = 'notification:class:NotificationTypeSetting' as Ref<Class<NotificationTypeSetting>>
+const WORKSPACE_TYPE_SETTING_CLASS = CLASS.WorkspaceNotificationTypeSetting as Ref<
+  Class<NotificationTypeSetting>
+>
+
+type WorkspaceNotificationTypeSetting = Doc & {
+  attachedTo: Ref<Doc>
+  type: Ref<Doc>
+  enabled: boolean
+  [k: string]: unknown
+}
+
+/** Deterministic id upstream uses so concurrent creates address one doc. */
+export function workspaceNotificationSettingId(provider: string, type: string): string {
+  return `${provider}-${type}`
+}
 
 // ---- providers / types ----
 
@@ -795,6 +811,124 @@ export async function updateSetting(opts: UpdateSettingOpts): Promise<void> {
         } as any,
       )
       success('created setting', '', refString(id))
+    }
+  } finally {
+    await client.close()
+  }
+}
+
+// ---- workspace-wide settings (WorkspaceNotificationTypeSetting) ----
+// Workspace defaults for users without their own setting. The class is a
+// plain Doc in domain `workspace-notification` with OWNER-only tx access
+// enforced server-side (non-owners get Forbidden → exit 3 via handleError).
+
+export interface WorkspaceSettingsOpts {
+  provider?: string
+  json?: boolean
+  ci?: boolean
+  workspace?: string
+  url?: string
+}
+
+export async function listWorkspaceSettings(opts: WorkspaceSettingsOpts = {}): Promise<void> {
+  const client = await connectCli({ url: opts.url, workspace: opts.workspace })
+  try {
+    const q: Record<string, unknown> = {}
+    if (opts.provider) q.attachedTo = opts.provider as Ref<Doc>
+    const docs = (await client.findAll(
+      WORKSPACE_TYPE_SETTING_CLASS,
+      q as never,
+    )) as WorkspaceNotificationTypeSetting[]
+    if (shouldJson({ json: opts.json, ci: opts.ci })) {
+      json(docs)
+      return
+    }
+    if (docs.length === 0) {
+      console.log(C.muted('(no workspace settings)'))
+      return
+    }
+    table(
+      docs as unknown as Record<string, unknown>[],
+      [
+        {
+          key: 'attachedTo',
+          header: 'PROVIDER',
+          format: (r) => C.id(String((r as WorkspaceNotificationTypeSetting).attachedTo).slice(-12)),
+        },
+        {
+          key: 'type',
+          header: 'TYPE',
+          format: (r) => C.id(String((r as WorkspaceNotificationTypeSetting).type).slice(-12)),
+        },
+        {
+          key: 'enabled',
+          header: 'ENABLED',
+          align: 'center',
+          format: (r) => ((r as WorkspaceNotificationTypeSetting).enabled ? C.ok('✓') : C.warn('—')),
+        },
+      ],
+      { count: true, title: 'workspace-notification-settings' },
+    )
+  } finally {
+    await client.close()
+  }
+}
+
+export interface UpdateWorkspaceSettingOpts {
+  provider: string
+  type: string
+  enabled: boolean
+  workspace?: string
+  url?: string
+  json?: boolean
+  ci?: boolean
+}
+
+export async function updateWorkspaceSetting(opts: UpdateWorkspaceSettingOpts): Promise<void> {
+  if (!opts.provider || !opts.type) throw new CliError(ExitCode.Validation, 'missing --provider or --type')
+  const client = await connectCli({ url: opts.url, workspace: opts.workspace })
+  try {
+    const id = workspaceNotificationSettingId(opts.provider, opts.type)
+    const existing = (await client.findAll(WORKSPACE_TYPE_SETTING_CLASS, {
+      attachedTo: opts.provider as Ref<Doc>,
+      type: opts.type as Ref<Doc>,
+    })) as WorkspaceNotificationTypeSetting[]
+    const current =
+      existing.find((d) => d._id === id) ??
+      existing.toSorted((a, b) => Number(b.modifiedOn ?? 0) - Number(a.modifiedOn ?? 0))[0]
+    if (current) {
+      await client.updateDoc(
+        WORKSPACE_TYPE_SETTING_CLASS,
+        current.space as Ref<Doc>,
+        current._id as Ref<Doc>,
+        { enabled: opts.enabled } as never,
+      )
+      updated('updated workspace setting', refString(current._id))
+      return
+    }
+    try {
+      const newId = await client.createDoc(
+        WORKSPACE_TYPE_SETTING_CLASS,
+        SPACE.Workspace as Ref<Doc>,
+        {
+          attachedTo: opts.provider as Ref<Doc>,
+          type: opts.type as Ref<Doc>,
+          enabled: opts.enabled,
+        } as never,
+        id as Ref<Doc>,
+      )
+      success('created workspace setting', '', refString(newId))
+    } catch (err) {
+      // Concurrent create won the race: update the doc that now exists.
+      const raced = await client.findOne(WORKSPACE_TYPE_SETTING_CLASS, { _id: id as Ref<Doc> })
+      if (!raced) throw err
+      await client.updateDoc(
+        WORKSPACE_TYPE_SETTING_CLASS,
+        (raced as Doc).space as Ref<Doc>,
+        id as Ref<Doc>,
+        { enabled: opts.enabled } as never,
+      )
+      updated('updated workspace setting', refString(id))
     }
   } finally {
     await client.close()

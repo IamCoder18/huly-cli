@@ -1,12 +1,17 @@
 import type { Doc, Ref, Space, Class } from '@hcengineering/core'
 import type { PlatformClient } from '@hcengineering/api-client'
-import { connectCli, connectAccountCli } from '../transport/sdk.js'
+import { connectCli, connectAccountCli, resolveWorkspace } from '../transport/sdk.js'
 import { resolveRef, buildIndex, invalidateIndex } from '../transport/ref-resolver.js'
 import { normalizeSocialKey } from '../auth/social.js'
 import { shouldJson, json, table, COLUMNS, C, success, updated, bulkRemoved } from '../output/format.js'
 import { withSpinner } from '../output/progress.js'
 import { CliError, ExitCode } from '../output/errors.js'
-import { htmlToMarkup } from './_helpers.js'
+import { htmlToMarkup, prependMarkup } from './_helpers.js'
+import { createIssue } from './issue.js'
+import { readEnv } from '../auth/env.js'
+import textCorePkg from '@hcengineering/text-core'
+
+const { markupToJSON, jsonToMarkup } = textCorePkg
 
 type Channel = Doc & {
   name: string
@@ -42,6 +47,10 @@ type DirectMessage = Doc & {
 const CHANNEL_CLASS = 'chunter:class:Channel' as Ref<Class<Channel>>
 const CHAT_MESSAGE_CLASS = 'chunter:class:ChatMessage' as Ref<Class<ChatMessage>>
 const DM_CLASS = 'chunter:class:DirectMessage' as Ref<Class<DirectMessage>>
+// Upstream creates Channel/DM docs in core:space:Space (not the
+// chunter:space:Chunter singleton); messages inherit channel.space, and
+// using the singleton space hides them under space-security filtering.
+const CHANNEL_SPACE = 'core:space:Space' as Ref<Space>
 
 async function resolveChannel(client: PlatformClient, ref: string): Promise<Channel> {
   const idx = await buildIndex<Channel>(client, CHANNEL_CLASS)
@@ -231,12 +240,12 @@ export async function createChannel(opts: {
     }
     if (opts.dryRun) {
       console.log('would create channel:')
-      console.log(JSON.stringify({ _class: CHANNEL_CLASS, space: 'chunter:space:Chunter', data }, null, 2))
+      console.log(JSON.stringify({ _class: CHANNEL_CLASS, space: CHANNEL_SPACE, data }, null, 2))
       return
     }
     const id = await withSpinner(
       'Creating channel…',
-      () => client.createDoc(CHANNEL_CLASS, 'chunter:space:Chunter' as Ref<Space>, data as any),
+      () => client.createDoc(CHANNEL_CLASS, CHANNEL_SPACE, data as any),
       opts,
     )
     invalidateIndex(client, CHANNEL_CLASS)
@@ -536,6 +545,7 @@ export async function sendChannelMessage(
     message?: string
     body?: string
     bodyFile?: string
+    quote?: string
     json?: boolean
     ci?: boolean
     dryRun?: boolean
@@ -550,7 +560,10 @@ export async function sendChannelMessage(
     // HULY-20: ChatMessage.message is TypeMarkup (inline prosemirror JSON
     // string), rendered via MessageViewer with no collaborator lookup. Store
     // the converted prosemirror-JSON string inline — NOT a MarkupBlobRef.
-    const messageMarkup = htmlToMarkup(body)
+    let messageMarkup = htmlToMarkup(body)
+    if (opts.quote) {
+      messageMarkup = prependMarkup(await buildQuoteMarkupForRef(client, opts.quote, opts), messageMarkup)
+    }
     const data: Record<string, unknown> = {
       message: messageMarkup,
     }
@@ -732,6 +745,7 @@ export async function addThreadReply(
     message?: string
     body?: string
     bodyFile?: string
+    quote?: string
     json?: boolean
     ci?: boolean
     dryRun?: boolean
@@ -746,7 +760,10 @@ export async function addThreadReply(
     if (!parent) throw new CliError(ExitCode.NotFound, `target message ${targetId} not found`)
     // HULY-20: ThreadMessage.message is TypeMarkup (inline prosemirror
     // JSON string). Inline storage, same as channel/dm messages.
-    const messageMarkup = htmlToMarkup(body)
+    let messageMarkup = htmlToMarkup(body)
+    if (opts.quote) {
+      messageMarkup = prependMarkup(await buildQuoteMarkupForRef(client, opts.quote, opts), messageMarkup)
+    }
     const data: Record<string, unknown> = {
       message: messageMarkup,
     }
@@ -939,12 +956,12 @@ export async function createDm(opts: {
     }
     if (opts.dryRun) {
       console.log('would create DM:')
-      console.log(JSON.stringify({ _class: DM_CLASS, space: 'chunter:space:Chunter', data }, null, 2))
+      console.log(JSON.stringify({ _class: DM_CLASS, space: CHANNEL_SPACE, data }, null, 2))
       return undefined
     }
     const id = await withSpinner(
       'Creating DM…',
-      () => client.createDoc(DM_CLASS, 'chunter:space:Chunter' as Ref<Space>, data as any),
+      () => client.createDoc(DM_CLASS, CHANNEL_SPACE, data as any),
       opts,
     )
     if (shouldJson({ json: opts.json, ci: opts.ci })) {
@@ -1008,6 +1025,7 @@ export async function sendDmMessage(
     body?: string
     bodyFile?: string
     person?: string
+    quote?: string
     json?: boolean
     ci?: boolean
     dryRun?: boolean
@@ -1058,7 +1076,11 @@ export async function sendDmMessage(
     if (!dm) throw new CliError(ExitCode.NotFound, `DM ${dmRef} not found`)
     // HULY-20: messageMarkup was computed above (before the --person branch)
     // so both dry-run previews show the same value that would be stored.
-    const data: Record<string, unknown> = { message: messageMarkup }
+    let finalMarkup = messageMarkup
+    if (opts.quote) {
+      finalMarkup = prependMarkup(await buildQuoteMarkupForRef(client, opts.quote, opts), finalMarkup)
+    }
+    const data: Record<string, unknown> = { message: finalMarkup }
     if (opts.dryRun) {
       console.log('would send DM:')
       console.log(
@@ -1095,6 +1117,333 @@ export async function sendDmMessage(
   } finally {
     await client.close()
   }
+}
+
+// ---- quote + create-issue-from-message (s0.7.445+) ----
+
+type MarkupNodeLike = {
+  type: string
+  content?: MarkupNodeLike[]
+  attrs?: Record<string, unknown>
+  marks?: Array<{ type: string; attrs?: Record<string, unknown> }>
+  text?: string
+  [k: string]: unknown
+}
+
+const THREAD_MESSAGE_CLASS = 'chunter:class:ThreadMessage' as Ref<Class<ChatMessage>>
+
+async function resolveChatMessage(client: PlatformClient, ref: string): Promise<ChatMessage> {
+  for (const cls of [CHAT_MESSAGE_CLASS, THREAD_MESSAGE_CLASS]) {
+    try {
+      const id = await resolveRef(ref, { client, classId: cls as Ref<Class<Doc>> })
+      const doc = await client.findOne(cls, { _id: id as Ref<ChatMessage> })
+      if (doc) return doc
+    } catch {
+      // try the next class (ThreadMessage refs don't resolve as ChatMessage here)
+    }
+  }
+  // Last resort: raw _id lookup on ChatMessage.
+  const raw = await client.findOne(CHAT_MESSAGE_CLASS, { _id: ref as Ref<ChatMessage> })
+  if (raw) return raw
+  throw new CliError(ExitCode.NotFound, `message ${ref} not found`)
+}
+
+/** Web-UI deep link to a message, mirroring upstream `getMessageLink`. */
+async function getMessageLink(
+  client: PlatformClient,
+  message: ChatMessage,
+  opts: { url?: string; workspace?: string },
+): Promise<string> {
+  void client
+  const base = (opts.url ?? readEnv().url ?? '').replace(/\/$/, '')
+  const workspace = await resolveWorkspace(opts).catch(() => readEnv().workspace ?? '')
+  const isThread = String(message._class) === String(THREAD_MESSAGE_CLASS)
+  const targetClass = isThread ? message.attachedToClass : message.attachedToClass
+  const targetId = message.attachedTo
+  const id = encodeURIComponent(`${targetClass}/${targetId}`)
+  const threadParent = isThread ? `/${message.attachedTo}` : ''
+  return `${base}/workbench/${workspace}/chunter/${id}${threadParent}?message=${message._id}`
+}
+
+function quoteReferenceText(node: MarkupNodeLike): string {
+  const label = node.attrs?.label
+  if (typeof label === 'string' && label.length > 0) return label
+  const textOf = (n: MarkupNodeLike): string =>
+    (n.type === 'text' ? (n.text ?? '') : '') + (n.content?.map(textOf).join('') ?? '')
+  const visible = (node.content ?? []).map(textOf).join('')
+  if (visible.length > 0) return visible
+  const id = node.attrs?.id
+  return typeof id === 'string' ? id : ''
+}
+
+function toQuoteNode(node: MarkupNodeLike): MarkupNodeLike | undefined {
+  if (node.type === 'blockquote' || node.type === 'image' || node.type === 'gif') return undefined
+  if (node.type === 'reference') {
+    const text = quoteReferenceText(node)
+    if (text.length === 0) return undefined
+    return { type: 'text', text: `@${text}`, marks: node.marks }
+  }
+  const content = node.content?.map(toQuoteNode).filter((n): n is MarkupNodeLike => n !== undefined)
+  if (node.content !== undefined && node.content.length > 0 && content?.length === 0) {
+    if (node.type !== 'paragraph') return undefined
+  }
+  return { ...node, ...(content !== undefined ? { content } : {}) }
+}
+
+/** Port of upstream `buildQuoteMarkup` (chunter-resources quote.ts). */
+export function buildQuoteMarkup(
+  messageMarkup: string,
+  attribution: string,
+  link: string,
+  linkLabel?: string,
+): string {
+  const doc = markupToJSON(messageMarkup) as MarkupNodeLike
+  const content = (doc.content ?? []).map(toQuoteNode).filter((n): n is MarkupNodeLike => n !== undefined)
+  const quotedContent = content.slice(0, 3)
+  if (content.length > 3) {
+    quotedContent.push({
+      type: 'paragraph',
+      content: [{ type: 'text', text: '…' }],
+    })
+  }
+  return jsonToMarkup({
+    type: 'doc',
+    content: [
+      {
+        type: 'blockquote',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: attribution },
+              { type: 'text', text: ' ' },
+              {
+                type: 'text',
+                text: linkLabel ?? link,
+                marks: [{ type: 'link', attrs: { href: link } }],
+              },
+            ],
+          },
+          ...quotedContent,
+        ],
+      },
+      { type: 'paragraph', content: [] },
+    ],
+  } as never)
+}
+
+async function buildQuoteMarkupForRef(
+  client: PlatformClient,
+  ref: string,
+  opts: { url?: string; workspace?: string },
+): Promise<string> {
+  const message = await resolveChatMessage(client, ref)
+  if (String(message._class) === String(THREAD_MESSAGE_CLASS)) {
+    throw new CliError(
+      ExitCode.Validation,
+      'cannot quote a thread reply',
+      'quote a top-level channel/DM message instead',
+    )
+  }
+  const link = await getMessageLink(client, message, opts)
+  let author = ''
+  if (message.createdBy) {
+    // createdBy may be the Person _id, the account/person UUID, or a social
+    // id — try each in turn, mirroring upstream getPersonByPersonId.
+    const queries: Array<Record<string, unknown>> = [
+      { _id: message.createdBy },
+      { personUuid: message.createdBy },
+    ]
+    try {
+      const acc = await connectAccountCli(opts)
+      const personUuid = await acc.findPersonBySocialId(message.createdBy as never, true)
+      if (personUuid) queries.push({ _id: personUuid }, { personUuid })
+    } catch {
+      // account service unreachable — fall through with local queries only
+    }
+    for (const q of queries) {
+      const person = (await client
+        .findOne('contact:class:Person' as Ref<Class<Doc>>, q as never)
+        .catch(() => undefined)) as (Doc & { name?: string }) | undefined
+      if (person?.name) {
+        author = person.name
+        break
+      }
+    }
+  }
+  const attribution = `${author || link} wrote:`
+  return buildQuoteMarkup(message.message, attribution, link, 'Show original')
+}
+
+function issueMessageText(node: MarkupNodeLike): string {
+  if (node.type === 'text') return node.text ?? ''
+  if (node.type === 'reference') return String(node.attrs?.label ?? '')
+  if (node.type === 'hardBreak' || node.type === 'hard_break') return '\n'
+  const text = (node.content ?? []).map(issueMessageText).join('')
+  return ['paragraph', 'heading', 'codeBlock', 'code_block'].includes(node.type) ? text + '\n' : text
+}
+
+function referencesToText(node: MarkupNodeLike): MarkupNodeLike[] {
+  if (node.type === 'reference') {
+    const label = String(node.attrs?.label ?? '')
+    const text = label !== '' ? label : (node.content ?? []).map(issueMessageText).join('')
+    return text === '' ? [] : [{ type: 'text', text }]
+  }
+  return [{ ...node, content: node.content?.flatMap(referencesToText) }]
+}
+
+function stripOmittedFileNodes(
+  node: MarkupNodeLike,
+  omittedFiles: ReadonlySet<string>,
+): MarkupNodeLike | undefined {
+  const fileId = node.attrs?.['file-id']
+  if (typeof fileId === 'string' && omittedFiles.has(fileId)) return undefined
+  if (node.content) {
+    node = {
+      ...node,
+      content: node.content
+        .map((c) => stripOmittedFileNodes(c, omittedFiles))
+        .filter((c): c is MarkupNodeLike => c !== undefined),
+    }
+  }
+  return node
+}
+
+/**
+ * Port of upstream `getMessageIssueData`: title from the first non-empty
+ * line (≤100 chars), description = message content (references flattened
+ * to text) plus a source-link paragraph. Attachments cannot be copied by
+ * the CLI (no blob upload plumbing), so their inline nodes are omitted —
+ * mirroring upstream's omission handling — instead of dangling.
+ */
+export function getMessageIssueData(
+  messageMarkup: string,
+  sourceUrl: string,
+  omittedFileIds: ReadonlySet<string> = new Set(),
+): { title: string; description: string } {
+  const parsed = markupToJSON(messageMarkup) as MarkupNodeLike
+  const doc: MarkupNodeLike = {
+    ...parsed,
+    content: (parsed.content ?? []).flatMap(referencesToText),
+  }
+  const cleaned = stripOmittedFileNodes(doc, omittedFileIds) ?? doc
+  const firstLine =
+    issueMessageText(cleaned)
+      .split(/\r?\n/)
+      .find((line) => line.trim().length > 0)
+      ?.trim() ?? 'New issue'
+  const characters = Array.from(firstLine)
+  const title = characters.length > 100 ? characters.slice(0, 99).join('') + '…' : firstLine
+  return {
+    title,
+    description: jsonToMarkup({
+      ...cleaned,
+      content: [
+        ...(cleaned.content ?? []),
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: 'Source message',
+              marks: [{ type: 'link', attrs: { href: sourceUrl } }],
+            },
+          ],
+        },
+      ],
+    } as never),
+  }
+}
+
+export interface CreateIssueFromMessageOpts {
+  fromMessage?: string
+  project?: string
+  title?: string
+  dryRun?: boolean
+  json?: boolean
+  ci?: boolean
+  workspace?: string
+  url?: string
+}
+
+async function createIssueFromMessageImpl(
+  containerId: Ref<Doc>,
+  opts: CreateIssueFromMessageOpts,
+): Promise<void> {
+  if (!opts.fromMessage) throw new CliError(ExitCode.Validation, 'missing --from-message')
+  const client = await connectCli({ url: opts.url, workspace: opts.workspace })
+  let title: string
+  let description: string
+  try {
+    const message = await resolveChatMessage(client, opts.fromMessage)
+    if (message.attachedTo !== containerId && String(message._class) !== String(THREAD_MESSAGE_CLASS)) {
+      throw new CliError(
+        ExitCode.Validation,
+        `message ${opts.fromMessage} does not belong to this channel/DM`,
+      )
+    }
+    const sourceUrl = await getMessageLink(client, message, opts)
+    const attachments = (await client
+      .findAll('attachment:class:Attachment' as Ref<Class<Doc>>, {
+        attachedTo: message._id,
+      })
+      .catch(() => [])) as Array<Doc & { file?: string; name?: string }>
+    const omittedFileIds = new Set(attachments.map((a) => String(a.file ?? '')).filter((f) => f.length > 0))
+    if (attachments.length > 0) {
+      console.error(
+        `warning: ${attachments.length} attachment(s) not copied to the new issue: ${attachments
+          .map((a) => a.name ?? a.file ?? a._id)
+          .join(', ')}`,
+      )
+    }
+    const data = getMessageIssueData(message.message, sourceUrl, omittedFileIds)
+    title = opts.title ?? data.title
+    description = data.description
+  } finally {
+    await client.close()
+  }
+  await createIssue({
+    project: opts.project,
+    title,
+    descriptionMarkup: description,
+    dryRun: opts.dryRun,
+    json: opts.json,
+    ci: opts.ci,
+    workspace: opts.workspace,
+    url: opts.url,
+  })
+}
+
+export async function createIssueFromChannelMessage(
+  ref: string,
+  opts: CreateIssueFromMessageOpts = {},
+): Promise<void> {
+  if (!opts.fromMessage) throw new CliError(ExitCode.Validation, 'missing --from-message')
+  const client = await connectCli({ url: opts.url, workspace: opts.workspace })
+  let channel: Channel
+  try {
+    channel = await resolveChannel(client, ref)
+  } finally {
+    await client.close()
+  }
+  await createIssueFromMessageImpl(channel._id, opts)
+}
+
+export async function createIssueFromDmMessage(
+  ref: string,
+  opts: CreateIssueFromMessageOpts = {},
+): Promise<void> {
+  if (!opts.fromMessage) throw new CliError(ExitCode.Validation, 'missing --from-message')
+  const client = await connectCli({ url: opts.url, workspace: opts.workspace })
+  let dmId: Ref<Doc>
+  try {
+    dmId = await resolveRef(ref, { client, classId: DM_CLASS as Ref<Class<Doc>> })
+    const dm = await client.findOne(DM_CLASS, { _id: dmId as Ref<DirectMessage> })
+    if (!dm) throw new CliError(ExitCode.NotFound, `DM ${ref} not found`)
+  } finally {
+    await client.close()
+  }
+  await createIssueFromMessageImpl(dmId, opts)
 }
 
 // ---- helpers ----

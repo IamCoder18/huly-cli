@@ -29,6 +29,8 @@ import {
   updateMarkup,
   looksLikeRawMarkup,
   warnMarkdownFallback,
+  assertWritableKeys,
+  fetchMarkupRead,
 } from './_helpers.js'
 import { withSpinner } from '../output/progress.js'
 import { deleteDoc } from '../commands/dry-run.js'
@@ -58,6 +60,8 @@ interface IssueCreateOpts {
   project?: string
   title?: string
   description?: string
+  /** Already-converted prosemirror-JSON markup; takes precedence over body/description. */
+  descriptionMarkup?: string
   body?: string
   bodyFile?: string
   status?: string
@@ -608,7 +612,8 @@ export async function getIssue(
     if ((opts.markdown || opts.rawMarkup) && issue.description) {
       try {
         const body = await withTimeout(
-          client.fetchMarkup(
+          fetchMarkupRead(
+            client,
             CLASS.Issue as Ref<Class<Doc>>,
             issue._id,
             'description',
@@ -875,7 +880,7 @@ export async function createIssue(opts: IssueCreateOpts): Promise<void> {
     // The Issue `description` field requires a MarkupBlobRef (not raw markup
     // text) so subsequent `fetchMarkup` calls can resolve the blob.
     const newIssueId = generateId()
-    const descriptionSource = body ?? opts.description
+    const descriptionSource = opts.descriptionMarkup ?? body ?? opts.description
     // Issue #9: skip the blob upload when there's no description.
     // `--dry-run` also skips it — uploading the markup writes a blob to
     // MinIO, which is a server mutation. The preview carries the raw
@@ -892,7 +897,7 @@ export async function createIssue(opts: IssueCreateOpts): Promise<void> {
               newIssueId,
               'description',
               descriptionSource,
-              'markup',
+              opts.descriptionMarkup !== undefined ? 'raw' : 'markup',
             )
           : ''
     }
@@ -1233,6 +1238,8 @@ export async function updateIssue(
       ops[k] = v
     }
     for (const k of opts.unset ?? []) ops[k] = null
+    // Audit fields are @ReadOnly() since s0.7.445 — reject --set/--unset of them.
+    assertWritableKeys(Object.keys(ops))
 
     if (opts.status) ops.status = await resolveStatus(client, project, opts.status)
     else if (opts.statusCategory)

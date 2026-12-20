@@ -21,6 +21,7 @@ import { withSpinner } from '../output/progress.js'
 import { deleteDoc } from '../commands/dry-run.js'
 import { CliError, ExitCode } from '../output/errors.js'
 import { resolveProjectForCommand } from './_project-resolve.js'
+import { fetchMarkupRead } from './_helpers.js'
 
 type IssueTemplate = Doc & {
   title: string
@@ -81,7 +82,8 @@ export async function getIssueTemplate(
     if (opts.markdown && doc.description) {
       try {
         const body = await withTimeout(
-          client.fetchMarkup(
+          fetchMarkupRead(
+            client,
             CLASS.IssueTemplate as Ref<Class<Doc>>,
             doc._id,
             'description',

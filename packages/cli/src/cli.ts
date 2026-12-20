@@ -92,7 +92,15 @@ import {
   createCalendar,
   deleteCalendar,
 } from './resources/calendar.js'
-import { listTimeEntries, logTime, deleteTimeEntries, timeReport } from './resources/time.js'
+import {
+  listTimeEntries,
+  logTime,
+  deleteTimeEntries,
+  timeReport,
+  startTimer,
+  stopTimer,
+  discardTimer,
+} from './resources/time.js'
 import {
   listCards,
   getCard,
@@ -113,6 +121,7 @@ import {
   deleteDocuments,
   listSnapshots,
   getSnapshot,
+  restoreSnapshot,
   listInlineComments,
   listTeamspaces,
   getTeamspace,
@@ -130,6 +139,7 @@ import {
   reopenAction,
   scheduleAction,
   unscheduleAction,
+  createActionFromMessage,
 } from './resources/todo.js'
 import {
   listChannels,
@@ -155,6 +165,8 @@ import {
   createDm,
   listDmMessages,
   sendDmMessage,
+  createIssueFromChannelMessage,
+  createIssueFromDmMessage,
 } from './resources/channel.js'
 import { apiCommand } from './raw/api.js'
 import { wsCommand } from './raw/ws.js'
@@ -217,6 +229,8 @@ import {
   unsubscribe,
   listSettings,
   updateSetting,
+  listWorkspaceSettings,
+  updateWorkspaceSetting,
 } from './resources/notifications.js'
 import {
   listApprovals,
@@ -714,6 +728,7 @@ Examples:
     .requiredOption('--identifier <id>', 'short uppercase identifier (1-5 chars typical)')
     .option('--description <text>')
     .option('--private')
+    .option('--hours-per-day <n>', 'working-day length in hours (0.01-24; default 8)', (v) => Number(v))
     .addHelpText(
       'after',
       `
@@ -746,6 +761,11 @@ Auto-creation & defaults:
     .description('Update a project')
     .option('--set <kv...>', 'set key=value (repeatable); value=null clears')
     .option('--unset <key...>', 'unset key (repeatable)')
+    .option(
+      '--hours-per-day <n>',
+      'working-day length in hours (0.01-24); clear with --unset hoursPerDay',
+      (v) => Number(v),
+    )
     .addHelpText(
       'after',
       `
@@ -1688,6 +1708,7 @@ Examples:
     .description('Send a message to a channel')
     .option('--body <md>')
     .option('--body-file <path>')
+    .option('--quote <messageRef>', 'quote this message above your reply (s0.7.445+)')
     .addHelpText(
       'after',
       `
@@ -1724,6 +1745,26 @@ will not see the message in the channel history until they join.`,
     .action(async (ref, messageIds, opts, cmd) => {
       try {
         await deleteChannelMessages(ref, messageIds, globalsFrom(cmd))
+      } catch (e) {
+        handleError(e)
+      }
+    })
+  channel
+    .command('create-issue <ref>')
+    .description('Create an issue from a message in this channel (s0.7.445+)')
+    .requiredOption('--from-message <ref>', 'message to turn into an issue')
+    .option('--project <id>', 'target project identifier (defaults to $HULY_PROJECT)')
+    .option('--title <t>', 'override the title derived from the message first line')
+    .addHelpText(
+      'after',
+      `
+Title defaults to the message first line (max 100 chars); the description is
+the message content plus a link back to the source message. Attachments are
+not copied (the CLI cannot upload blobs) and are reported on stderr.`,
+    )
+    .action(async (ref, opts, cmd) => {
+      try {
+        await createIssueFromChannelMessage(ref, { ...opts, ...globalsFrom(cmd) })
       } catch (e) {
         handleError(e)
       }
@@ -1787,6 +1828,7 @@ Note: huly dm create does NOT require --yes.`,
     .option('--body <md>')
     .option('--body-file <path>')
     .option('--person <email>', 'recipient email (auto-creates DM if needed)')
+    .option('--quote <messageRef>', 'quote this message above your reply (s0.7.445+)')
     .addHelpText(
       'after',
       `
@@ -1807,6 +1849,18 @@ in the channel sidebar.`,
         handleError(e)
       }
     })
+  dm.command('create-issue <dm>')
+    .description('Create an issue from a message in this DM (s0.7.445+)')
+    .requiredOption('--from-message <ref>', 'message to turn into an issue')
+    .option('--project <id>', 'target project identifier (defaults to $HULY_PROJECT)')
+    .option('--title <t>', 'override the title derived from the message first line')
+    .action(async (dm, opts, cmd) => {
+      try {
+        await createIssueFromDmMessage(dm, { ...opts, ...globalsFrom(cmd) })
+      } catch (e) {
+        handleError(e)
+      }
+    })
   // Backward-compatible flat commands (deprecated; use dm message <verb>)
   dm.command('messages <dm>')
     .description('[alias] List messages in a DM (use `dm message list`)')
@@ -1822,6 +1876,7 @@ in the channel sidebar.`,
     .option('--body <md>')
     .option('--body-file <path>')
     .option('--person <email>', 'recipient email (auto-creates DM if needed)')
+    .option('--quote <messageRef>', 'quote this message above your reply (s0.7.445+)')
     .addHelpText(
       'after',
       `
@@ -1853,6 +1908,7 @@ This command is deprecated; use 'huly dm message send <dm> --body ...'.`,
     .description('Add a reply')
     .option('--body <md>')
     .option('--body-file <path>')
+    .option('--quote <messageRef>', 'quote this message above your reply (s0.7.445+)')
     .addHelpText(
       'after',
       `
@@ -2082,8 +2138,13 @@ List available tags with \`huly master-tag list\`.`,
     })
   action
     .command('create')
-    .description('Create a task')
-    .requiredOption('--title <t>')
+    .description('Create a task (or plan a message with --from-message)')
+    .option('--title <t>', 'required unless --from-message is given')
+    .option('--from-message <ref>', 'plan this chat message as a private planner item (s0.7.445+)')
+    .option('--start <iso>', 'planned start for --from-message (default: 1h from now)')
+    .option('--duration <minutes>', 'planned duration in minutes for --from-message (default 30)', (v) =>
+      Number(v),
+    )
     .option('--description <text>')
     .option('--body <md>')
     .option('--body-file <path>')
@@ -2127,7 +2188,11 @@ exact email or full name — e.g. '--owner alice@example.com' or
     )
     .action(async (opts, cmd) => {
       try {
-        await createAction({ ...opts, ...globalsFrom(cmd) })
+        if (opts.fromMessage) {
+          await createActionFromMessage({ ...opts, ...globalsFrom(cmd) })
+        } else {
+          await createAction({ ...opts, ...globalsFrom(cmd) })
+        }
       } catch (e) {
         handleError(e)
       }
@@ -2177,8 +2242,9 @@ Note on --attached-to / --attached-to-class:
       'after',
       `
 Side effects: removes/crops future WorkSlots of this todo. On a classic-
-project issue, completing the LAST open todo may auto-advance the issue's
-status past the last Active state (IssueToDoDone mixin).`,
+project issue, completing a todo now moves the linked issue to a 'Won'
+category status (server-side, s0.7.445+); historically completing the LAST
+open todo auto-advanced the issue past the last Active state.`,
     )
     .action(async (ref, opts, cmd) => {
       try {
@@ -2386,6 +2452,27 @@ N4: \`snapshot\` (singular) gets one; \`snapshots\` (plural) lists all.`,
     .action(async (ref, opts, cmd) => {
       try {
         await getSnapshot(ref, { ...opts, ...globalsFrom(cmd) })
+      } catch (e) {
+        handleError(e)
+      }
+    })
+  doc
+    .command('snapshot-restore <ref>')
+    .description('Restore a document from a snapshot (backs up current content first)')
+    .requiredOption('--snapshot-id <id>')
+    .option('--backup-title <t>', 'title for the automatic pre-restore backup snapshot')
+    .addHelpText(
+      'after',
+      `
+Examples:
+  $ huly document snapshot-restore <docRef> --snapshot-id 6a41527f12a078ec98cf64d5
+
+A backup snapshot of the current content is created before restoring, so
+the restore itself is reversible via another snapshot-restore.`,
+    )
+    .action(async (ref, opts, cmd) => {
+      try {
+        await restoreSnapshot(ref, { ...opts, ...globalsFrom(cmd) })
       } catch (e) {
         handleError(e)
       }
@@ -2765,6 +2852,45 @@ by OnIssueUpdate).`,
     .action(async (refs, opts, cmd) => {
       try {
         await deleteTimeEntries(refs, { ...opts, ...globalsFrom(cmd) })
+      } catch (e) {
+        handleError(e)
+      }
+    })
+  time
+    .command('start')
+    .description('Start the issue timer (one per user; s0.7.445+)')
+    .requiredOption('--issue <ref>')
+    .addHelpText(
+      'after',
+      `
+Only one timer can run at a time (stored as tracker:class:IssueTimer in your
+personal space). Stopping logs a TimeSpendReport under a pre-allocated id,
+so retries cannot double-log.`,
+    )
+    .action(async (opts, cmd) => {
+      try {
+        await startTimer({ ...opts, ...globalsFrom(cmd) })
+      } catch (e) {
+        handleError(e)
+      }
+    })
+  time
+    .command('stop')
+    .description('Stop the timer and log the elapsed time')
+    .option('--description <text>', 'description for the time report')
+    .action(async (opts, cmd) => {
+      try {
+        await stopTimer({ ...opts, ...globalsFrom(cmd) })
+      } catch (e) {
+        handleError(e)
+      }
+    })
+  time
+    .command('discard')
+    .description('Discard the current timer without logging')
+    .action(async (opts, cmd) => {
+      try {
+        await discardTimer({ ...opts, ...globalsFrom(cmd) })
       } catch (e) {
         handleError(e)
       }
@@ -3396,9 +3522,14 @@ by OnIssueUpdate).`,
     .command('list')
     .description('List notification settings')
     .option('--provider <ref>')
+    .option('--workspace-defaults', 'list workspace-wide defaults instead of your own settings (Owner-only)')
     .action(async (opts, cmd) => {
       try {
-        await listSettings({ ...opts, ...globalsFrom(cmd) })
+        if (opts.workspaceDefaults) {
+          await listWorkspaceSettings({ ...opts, ...globalsFrom(cmd) })
+        } else {
+          await listSettings({ ...opts, ...globalsFrom(cmd) })
+        }
       } catch (e) {
         handleError(e)
       }
@@ -3410,9 +3541,14 @@ by OnIssueUpdate).`,
     .requiredOption('--provider <ref>')
     .requiredOption('--type <ref>')
     .requiredOption('--enabled <bool>', 'true|false', (v) => v !== 'false' && v !== '0')
+    .option('--workspace-defaults', 'write the workspace-wide default instead (Owner-only; s0.7.445+)')
     .action(async (opts, cmd) => {
       try {
-        await updateSetting({ ...opts, ...globalsFrom(cmd) })
+        if (opts.workspaceDefaults) {
+          await updateWorkspaceSetting({ ...opts, ...globalsFrom(cmd) })
+        } else {
+          await updateSetting({ ...opts, ...globalsFrom(cmd) })
+        }
       } catch (e) {
         handleError(e)
       }

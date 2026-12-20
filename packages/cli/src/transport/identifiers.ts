@@ -20,6 +20,7 @@ export const CLASS = {
   Project: 'tracker:class:Project' as const,
   ProjectTargetPreference: 'tracker:class:ProjectTargetPreference' as const,
   Issue: 'tracker:class:Issue' as const,
+  IssueTimer: 'tracker:class:IssueTimer' as const,
   IssueStatus: 'tracker:class:IssueStatus' as const,
   IssueTemplate: 'tracker:class:IssueTemplate' as const,
   Component: 'tracker:class:Component' as const,
@@ -66,6 +67,7 @@ export const CLASS = {
 
   // notification
   Notification: 'notification:class:Notification' as const,
+  WorkspaceNotificationTypeSetting: 'notification:class:WorkspaceNotificationTypeSetting' as const,
 
   // request (approvals)
   Request: 'request:class:Request' as const,

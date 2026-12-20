@@ -9,8 +9,13 @@ import {
   warnMarkdownFallback,
   uploadMarkup,
   updateMarkup,
+  updateMarkupRaw,
   readBodyText,
   resolveAssignee,
+  assertWritableKeys,
+  shimMarkupForPinned,
+  fetchMarkupRead,
+  prependMarkup,
 } from './_helpers.js'
 import { fakePlatformClient, type FakePlatformClient } from '../__tests__/fakePlatformClient.js'
 import { CliError, ExitCode } from '../output/errors.js'
@@ -236,6 +241,44 @@ describe('updateMarkup', () => {
     )
   })
 
+  it('prefers the public MarkupOperations.updateMarkup when present', async () => {
+    const c = fakePlatformClient()
+    const pub = vi.fn(async () => {})
+    ;(c.markup as unknown as { updateMarkup: unknown }).updateMarkup = pub
+    await updateMarkup(
+      c as unknown as Parameters<typeof updateMarkup>[0],
+      'tracker:class:Issue' as never,
+      'i1' as never,
+      'description',
+      '<p>x</p>',
+    )
+    expect(pub).toHaveBeenCalledWith(
+      'tracker:class:Issue',
+      'i1',
+      'description',
+      expect.stringContaining('x'),
+      'markup',
+    )
+    expect(c.markup.collaborator.updateMarkup).not.toHaveBeenCalled()
+  })
+
+  it('updateMarkupRaw writes prosemirror JSON verbatim (no HTML re-parse)', async () => {
+    const c = fakePlatformClient()
+    const raw =
+      '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"<b>keep</b>"}]}]}'
+    await updateMarkupRaw(
+      c as unknown as Parameters<typeof updateMarkupRaw>[0],
+      'document:class:Document' as never,
+      'd1' as never,
+      'content',
+      raw,
+    )
+    expect(c.markup.collaborator.updateMarkup).toHaveBeenCalledWith(
+      expect.objectContaining({ objectId: 'd1', objectAttr: 'content' }),
+      raw,
+    )
+  })
+
   it('throws Server when collaborator is not available', async () => {
     const c = fakePlatformClient()
     ;(c.markup.collaborator as unknown as { updateMarkup: unknown }).updateMarkup = undefined
@@ -248,6 +291,90 @@ describe('updateMarkup', () => {
         '<p>x</p>',
       ),
     ).rejects.toBeInstanceOf(CliError)
+  })
+})
+
+describe('assertWritableKeys', () => {
+  it('rejects read-only audit fields', () => {
+    for (const k of ['modifiedOn', 'createdBy', '_id', '_class', 'space']) {
+      expect(() => assertWritableKeys([k])).toThrowError(CliError)
+      try {
+        assertWritableKeys([k])
+      } catch (e) {
+        expect(e).toMatchObject({ code: ExitCode.Validation })
+      }
+    }
+  })
+  it('allows ordinary fields', () => {
+    expect(() => assertWritableKeys(['title', 'status'])).not.toThrow()
+  })
+})
+
+describe('callout/gif shim', () => {
+  const calloutDoc = {
+    type: 'doc',
+    content: [
+      {
+        type: 'callout',
+        attrs: { kind: 'info', emoji: null },
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'heads up' }] }],
+      },
+      { type: 'gif', attrs: { 'file-id': 'blob-1', alt: 'cat' } },
+    ],
+  }
+
+  it('shims callout to a [!NOTE] blockquote and gif to an image', () => {
+    const shimmed = shimMarkupForPinned(calloutDoc as never)
+    expect(JSON.stringify(shimmed)).toContain('"blockquote"')
+    expect(JSON.stringify(shimmed)).toContain('[!NOTE]')
+    expect(JSON.stringify(shimmed)).toContain('"image"')
+    expect(JSON.stringify(shimmed)).toContain('blob-1')
+    expect(JSON.stringify(shimmed)).not.toContain('"callout"')
+    expect(JSON.stringify(shimmed)).not.toContain('"gif"')
+  })
+
+  it('fetchMarkupRead preserves callout/gif content as markdown', async () => {
+    const c = fakePlatformClient()
+    const rawJson = JSON.stringify(calloutDoc)
+    ;(
+      c.fetchMarkup as unknown as { mockImplementation: (fn: (...a: unknown[]) => Promise<string>) => void }
+    ).mockImplementation(async (...args: unknown[]) =>
+      args[4] === 'markup' ? rawJson : '# should not be used',
+    )
+    const out = await fetchMarkupRead(
+      c as unknown as Parameters<typeof fetchMarkupRead>[0],
+      'tracker:class:Issue' as never,
+      'i1' as never,
+      'description',
+      'ref' as never,
+      'markdown',
+    )
+    expect(out).toContain('[!NOTE]')
+    expect(out).toContain('heads up')
+    expect(out).toContain('blob-1')
+  })
+
+  it('fetchMarkupRead delegates to the SDK markdown path when no callout/gif', async () => {
+    const c = fakePlatformClient()
+    const out = await fetchMarkupRead(
+      c as unknown as Parameters<typeof fetchMarkupRead>[0],
+      'tracker:class:Issue' as never,
+      'i1' as never,
+      'description',
+      'ref' as never,
+      'markdown',
+    )
+    expect(out).toBe('# markdown body\n')
+  })
+
+  it('prependMarkup concatenates prefix blocks before body blocks', () => {
+    const prefix = '{"type":"doc","content":[{"type":"blockquote","content":[]}]}'
+    const body = htmlToMarkup('<p>reply</p>')
+    const merged = prependMarkup(prefix, body)
+    const firstBlock = merged.indexOf('blockquote')
+    const replyAt = merged.indexOf('reply')
+    expect(firstBlock).toBeGreaterThanOrEqual(0)
+    expect(replyAt).toBeGreaterThan(firstBlock)
   })
 })
 

@@ -78,6 +78,13 @@ const PLATFORM_STATUS_EXIT: Record<string, { exit: ExitCodeValue; hint?: string 
     exit: ExitCode.NotFound,
     hint: 'hint: this invite link has expired',
   },
+  // OTP attempt limiting (added server-side in s0.7.445): too many failed
+  // one-time-code attempts locks further OTP use until the window resets.
+  // Surface as rate-limit (5), not Generic, so scripts can back off.
+  'platform:status:OtpLocked': {
+    exit: ExitCode.RateLimited,
+    hint: 'hint: too many OTP attempts — wait before requesting a new code',
+  },
 }
 
 function printError(code: number, msg: string, hint?: string): void {
@@ -121,6 +128,15 @@ export function handleError(err: unknown): never {
   if (inMessage !== undefined) {
     printError(inMessage[1].exit, msg, inMessage[1].hint)
     process.exit(inMessage[1].exit)
+  }
+
+  // The newer account client surfaces non-JSON gateway responses (502/503/
+  // 504 from a proxy in front of the accounts service) as a plain
+  // `Failed to fetch: <status> <statusText>` Error instead of a structured
+  // PlatformError. That is a server/gateway failure, not a CLI bug.
+  if (/^Failed to fetch:\s*\d{3}\b/.test(msg)) {
+    printError(ExitCode.Server, msg, 'hint: the server or its gateway returned a non-JSON error response')
+    process.exit(ExitCode.Server)
   }
 
   if (anyErr?.code === 'PLATFORM_ALREADY_EXISTS' || /already exists/i.test(msg)) {

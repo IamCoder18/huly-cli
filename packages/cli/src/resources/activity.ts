@@ -414,11 +414,13 @@ export async function updateReply(
     // doc itself — updateDoc, NOT updateCollection against the parent's
     // 'replies' tuple (which doesn't exist).
     // HULY-20: inline prosemirror JSON, same as addReply.
+    // Audit fields (modifiedOn/modifiedBy/...) are @ReadOnly() in the model
+    // since s0.7.445 — the server stamps them, so don't write them here.
     await client.updateDoc(
       ACTIVITY_CLASS,
       doc.space as unknown as Ref<Space>,
       id as Ref<Doc>,
-      { message: htmlToMarkup(opts.body), modifiedOn: Date.now() } as any,
+      { message: htmlToMarkup(opts.body) } as any,
     )
     updated('updated reply', refString(id))
   } finally {

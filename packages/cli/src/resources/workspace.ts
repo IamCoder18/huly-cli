@@ -4,6 +4,7 @@ import { readEnv } from '../auth/env.js'
 import { shouldJson, json, table, kv, COLUMNS, C } from '../output/format.js'
 import { withSpinner } from '../output/progress.js'
 import { CliError, ExitCode } from '../output/errors.js'
+import { assertWorkspaceCreationAllowed } from '../auth/client.js'
 import type { GlobalOpts } from '../cli.js'
 
 interface WorkspaceInfo {
@@ -92,6 +93,9 @@ export async function createWorkspace(opts: {
     console.log(`would create workspace "${opts.name}" (region=${opts.region ?? 'default'})`)
     return
   }
+  // Preflight server policy (WORKSPACE_CREATION=admin; getLoginCapabilities).
+  const serverUrl = opts.url ?? readEnv().url
+  if (serverUrl) await assertWorkspaceCreationAllowed(serverUrl)
   const ac = await connectAccountCli({ url: opts.url, workspace: opts.workspace })
   const result = await withSpinner(
     `Creating workspace "${opts.name}"…`,

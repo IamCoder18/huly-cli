@@ -108,6 +108,16 @@ describe('createProject', () => {
     await createProject({ name: 'Beta', identifier: 'BETA', dryRun: true })
     expect(mockClient.current!.state.createCalls.length).toBe(0)
   })
+  it('sends hoursPerDay only when configured, and validates its range', async () => {
+    await createProject({ name: 'Gamma', identifier: 'GAMMA', hoursPerDay: 6 })
+    expect(mockClient.current!.state.createCalls[0]!.attrs.hoursPerDay).toBe(6)
+    await expect(createProject({ name: 'Bad', identifier: 'BAD', hoursPerDay: 25 })).rejects.toMatchObject({
+      code: ExitCode.Validation,
+    })
+    await expect(createProject({ name: 'Bad', identifier: 'BAD', hoursPerDay: 0 })).rejects.toMatchObject({
+      code: ExitCode.Validation,
+    })
+  })
   it('returns existing project on duplicate identifier', async () => {
     mockClient.current!.state.docs.push({ _id: 'p-existing', identifier: 'DUP', name: 'Dup' } as never)
     await createProject({ name: 'Dup', identifier: 'DUP', json: true })
@@ -133,6 +143,25 @@ describe('updateProject', () => {
     mockClient.current!.state.docs.push({ _id: 'p-1', identifier: 'A' } as never)
     await updateProject('A', { set: ['name=Foo'], dryRun: true })
     expect(mockClient.current!.state.updateCalls.length).toBe(0)
+  })
+  it('typed --hours-per-day sets the field', async () => {
+    mockClient.current!.state.docs.push({ _id: 'p-1', identifier: 'A' } as never)
+    await updateProject('A', { hoursPerDay: 7.5 })
+    expect(mockClient.current!.state.updateCalls[0]!.ops).toEqual({ hoursPerDay: 7.5 })
+  })
+  it('--unset hoursPerDay clears via $unset', async () => {
+    mockClient.current!.state.docs.push({ _id: 'p-1', identifier: 'A', hoursPerDay: 6 } as never)
+    await updateProject('A', { unset: ['hoursPerDay'] })
+    expect(mockClient.current!.state.updateCalls[0]!.ops).toEqual({ $unset: { hoursPerDay: true } })
+  })
+  it('rejects audit fields in --set/--unset', async () => {
+    mockClient.current!.state.docs.push({ _id: 'p-1', identifier: 'A' } as never)
+    await expect(updateProject('A', { set: ['modifiedOn=123'] })).rejects.toMatchObject({
+      code: ExitCode.Validation,
+    })
+    await expect(updateProject('A', { unset: ['createdBy'] })).rejects.toMatchObject({
+      code: ExitCode.Validation,
+    })
   })
 })
 

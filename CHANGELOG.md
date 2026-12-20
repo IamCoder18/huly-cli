@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Platform s0.7.445 compatibility (Stage 1 + new model surface).** Against
+  servers on `s0.7.445` (model `0.7.438`) with the pinned `0.7.423` SDK:
+  `getLoginCapabilities` preflights for `signup`/`workspace create`
+  (`DISABLE_SIGNUP`, `WORKSPACE_CREATION=admin`); `platform:status:OtpLocked`
+  maps to rate-limit exit 5 and non-JSON gateway `Failed to fetch: <status>`
+  errors map to Server exit 7; audit fields are rejected in generic
+  `--set`/`--unset` writes (and no longer written on activity reply update);
+  `MarkupOperations.updateMarkup` is feature-detected with fallback to the
+  collaborator RPC; `callout`/`gif` prosemirror nodes are shimmed for the
+  pinned markdown serializer (`[!NOTE]` blockquote / image) on read.
+  New commands/flags: `huly time start|stop|discard` (issue timers),
+  `project create/update --hours-per-day`, `channel/dm create-issue
+  --from-message`, `--quote` on message sends, `action create
+  --from-message`, `notification settings --workspace-defaults`, and
+  `document snapshot-restore`. Also fixes channels/DMs being created in the
+  wrong space (`chunter:space:Chunter` → `core:space:Space`), which made
+  their messages invisible.
+
+
 - **`huly issue create` / `issue update` auto-seed the 5 platform `TypeIssuePriority`
   records (HULY-7).** When the workspace has zero `tracker:class:TypeIssuePriority`
   entries (e.g. self-hosted installs created with `INIT_REPO_DIR=/no-init-scripts`

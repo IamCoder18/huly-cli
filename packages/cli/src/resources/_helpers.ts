@@ -9,8 +9,8 @@ import { connectAccountCli } from '../transport/sdk.js'
 import { normalizeSocialKey } from '../auth/social.js'
 
 const { htmlToJSON, htmlToMarkup: textHtmlToMarkup } = textPkg
-const { jsonToMarkup } = textCorePkg
-const { markdownToMarkup } = textMarkdownPkg
+const { jsonToMarkup, markupToJSON } = textCorePkg
+const { markdownToMarkup, markupToMarkdown } = textMarkdownPkg
 
 const platformGenerateId: (() => Ref<Doc>) | undefined = (
   corePkg as unknown as { generateId?: (join?: string) => string }
@@ -90,8 +90,11 @@ export function generateId(): Ref<Doc> {
  * wastes MinIO storage and the prosemirror conversion would otherwise
  * produce an empty doc that the server round-trips as a phantom paragraph.
  */
-function convertMarkup(body: string | undefined, kind: 'markup' | 'markdown' | 'html'): string {
+function convertMarkup(body: string | undefined, kind: 'markup' | 'markdown' | 'html' | 'raw'): string {
   if (body === undefined || body.length === 0) return ''
+  // 'raw': body is already prosemirror-JSON markup (e.g. a snapshot restore
+  // or a message-derived issue description) — pass through untouched.
+  if (kind === 'raw') return body
   if (kind === 'markdown') return mdToMarkup(body)
   if (kind === 'html') return rawHtmlToMarkup(body)
   return htmlToMarkup(body)
@@ -117,7 +120,7 @@ export async function uploadMarkup(
   objectId: Ref<Doc>,
   objectAttr: string,
   body: string | undefined,
-  kind: 'markup' | 'markdown' | 'html' = 'markup',
+  kind: 'markup' | 'markdown' | 'html' | 'raw' = 'markup',
 ): Promise<string> {
   const converted = convertMarkup(body, kind)
   // Skip the round-trip entirely when there's no body. The ydoc gets
@@ -158,22 +161,173 @@ export async function updateMarkup(
   objectId: Ref<Doc>,
   objectAttr: string,
   body: string | undefined,
-  kind: 'markup' | 'markdown' | 'html' = 'markup',
+  kind: 'markup' | 'markdown' | 'html' | 'raw' = 'markup',
 ): Promise<void> {
   if (body === undefined) return
   // Empty body must be sent as a valid prosemirror doc, not the raw '' —
   // the collaborator's `updateContent` RPC rejects anything that does
   // not parse as prosemirror-JSON.
   const converted = body.length === 0 ? EMPTY_PROSEMIRROR_DOC : convertMarkup(body, kind)
+  await writeMarkup(client, objectClass, objectId, objectAttr, converted)
+}
+
+/**
+ * Write an already-converted prosemirror-JSON markup string verbatim.
+ * Used by snapshot restore, where the source markup must not be re-parsed
+ * as HTML/markdown.
+ */
+export async function updateMarkupRaw(
+  client: PlatformClient,
+  objectClass: Ref<Class<Doc>>,
+  objectId: Ref<Doc>,
+  objectAttr: string,
+  markupJson: string,
+): Promise<void> {
+  await writeMarkup(client, objectClass, objectId, objectAttr, markupJson)
+}
+
+async function writeMarkup(
+  client: PlatformClient,
+  objectClass: Ref<Class<Doc>>,
+  objectId: Ref<Doc>,
+  objectAttr: string,
+  converted: string,
+): Promise<void> {
   const ops = (client as unknown as PlatformClientWithMarkup).markup
-  if (ops?.collaborator?.updateMarkup === undefined) {
-    throw new CliError(
-      ExitCode.Server,
-      'client.markup.collaborator.updateMarkup is not available on this PlatformClient',
-      'ensure you are connected to a recent Huly platform that exposes MarkupOperations',
-    )
+  // Newer SDKs expose the public `MarkupOperations.updateMarkup(class, id,
+  // attr, value, format)`; the pinned 0.7.423 SDK does not, so feature-
+  // detect it and fall back to the private collaborator hack when absent.
+  // `converted` is always prosemirror-JSON here, hence format 'markup'.
+  if (typeof ops?.updateMarkup === 'function') {
+    await ops.updateMarkup(objectClass, objectId, objectAttr, converted, 'markup')
+    return
   }
-  await ops.collaborator.updateMarkup({ objectClass, objectId, objectAttr }, converted)
+  if (typeof ops?.collaborator?.updateMarkup === 'function') {
+    await ops.collaborator.updateMarkup({ objectClass, objectId, objectAttr }, converted)
+    return
+  }
+  throw new CliError(
+    ExitCode.Server,
+    'client.markup.updateMarkup/collaborator.updateMarkup is not available on this PlatformClient',
+    'ensure you are connected to a recent Huly platform that exposes MarkupOperations',
+  )
+}
+
+/**
+ * Core audit fields. Since s0.7.445 these are `@ReadOnly()` in the model —
+ * the server stamps them on every write, so user-supplied values in generic
+ * `--set`/`--unset` paths are dead writes that must be rejected loudly
+ * instead of silently tolerated.
+ */
+export const AUDIT_KEYS = [
+  '_id',
+  '_class',
+  'space',
+  'createdOn',
+  'createdBy',
+  'modifiedOn',
+  'modifiedBy',
+] as const
+
+export function assertWritableKeys(keys: Iterable<string>): void {
+  for (const k of keys) {
+    if ((AUDIT_KEYS as readonly string[]).includes(k)) {
+      throw new CliError(
+        ExitCode.Validation,
+        `field "${k}" is a read-only audit field`,
+        'audit fields (createdOn/createdBy/modifiedOn/modifiedBy/_id/_class/space) are stamped by the server and cannot be set',
+      )
+    }
+  }
+}
+
+type MarkupNodeLike = {
+  type: string
+  content?: MarkupNodeLike[]
+  attrs?: Record<string, unknown>
+  marks?: Array<{ type: string; attrs?: Record<string, unknown> }>
+  text?: string
+  [k: string]: unknown
+}
+
+function markupNodeHasCalloutOrGif(node: unknown): boolean {
+  if (node === null || typeof node !== 'object') return false
+  const n = node as MarkupNodeLike
+  if (n.type === 'callout' || n.type === 'gif') return true
+  return (n.content ?? []).some(markupNodeHasCalloutOrGif)
+}
+
+/**
+ * Shim newer prosemirror nodes (`callout`, `gif` — added server-side in
+ * s0.7.445) into shapes the pinned 0.7.423 `text-markdown` serializer
+ * understands, mirroring upstream's own markdown projections:
+ *   - `callout` → `blockquote` headed by a `[!NOTE]` paragraph
+ *     (GitHub admonition syntax; kind is always 'info' in this model).
+ *   - `gif` → `image` carrying src (falling back to the blob `file-id`),
+ *     alt and dimensions.
+ */
+export function shimMarkupForPinned(node: MarkupNodeLike): MarkupNodeLike {
+  const content = node.content?.map(shimMarkupForPinned)
+  if (node.type === 'callout') {
+    return {
+      type: 'blockquote',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: '[!NOTE]' }] }, ...(content ?? [])],
+    }
+  }
+  if (node.type === 'gif') {
+    const attrsIn = node.attrs ?? {}
+    const attrs: Record<string, unknown> = {}
+    const src = attrsIn.src ?? attrsIn['file-id']
+    if (src !== undefined) attrs.src = src
+    for (const k of ['alt', 'width', 'height', 'title']) {
+      if (attrsIn[k] !== undefined) attrs[k] = attrsIn[k]
+    }
+    return { type: 'image', attrs }
+  }
+  return content !== undefined ? { ...node, content } : node
+}
+
+/**
+ * Read markup through `fetchMarkup`, shimming `callout`/`gif` nodes for the
+ * pinned markdown serializer when present. Without the shim the pinned
+ * serializer drops web-created callout/gif content in `--markdown` output.
+ * Content without those nodes takes the normal SDK path (which also
+ * resolves reference/image URLs against the server config).
+ */
+export async function fetchMarkupRead(
+  client: PlatformClient,
+  objectClass: Ref<Class<Doc>>,
+  objectId: Ref<Doc>,
+  objectAttr: string,
+  ref: unknown,
+  format: 'markup' | 'markdown' | 'html',
+): Promise<string> {
+  if (format !== 'markdown') {
+    return await client.fetchMarkup(objectClass, objectId, objectAttr, ref as never, format)
+  }
+  try {
+    const raw = await client.fetchMarkup(objectClass, objectId, objectAttr, ref as never, 'markup')
+    const parsed = markupToJSON(String(raw ?? '')) as MarkupNodeLike
+    if (!markupNodeHasCalloutOrGif(parsed)) {
+      return await client.fetchMarkup(objectClass, objectId, objectAttr, ref as never, 'markdown')
+    }
+    return markupToMarkdown(shimMarkupForPinned(parsed))
+  } catch {
+    return await client.fetchMarkup(objectClass, objectId, objectAttr, ref as never, format)
+  }
+}
+
+/**
+ * Concatenate two prosemirror-JSON markup strings (prefix content first).
+ * Used to prepend a quote block to a freshly converted message body.
+ */
+export function prependMarkup(prefixMarkup: string, bodyMarkup: string): string {
+  const prefix = markupToJSON(prefixMarkup) as MarkupNodeLike
+  const body = markupToJSON(bodyMarkup) as MarkupNodeLike
+  return jsonToMarkup({
+    type: 'doc',
+    content: [...(prefix.content ?? []), ...(body.content ?? [])],
+  })
 }
 
 const DELETE_GAP_MS = 100
@@ -285,7 +439,8 @@ export function makeGet<T extends Doc>(opts: GetOpts<T>) {
         const raw = (doc as Record<string, unknown>)[opts.markdownAttr as string]
         if (raw) {
           try {
-            const body = await client.fetchMarkup(
+            const body = await fetchMarkupRead(
+              client,
               opts.classId as Ref<Class<Doc>>,
               doc._id,
               opts.markdownAttr as string,
@@ -431,6 +586,10 @@ export function makeUpdate<T extends Doc>(opts: UpdateOpts<T>) {
         if (v === undefined) continue
         ops[k] = v
       }
+
+      // Audit fields are server-stamped (@ReadOnly() since s0.7.445);
+      // reject them in --set/--unset/typed flags instead of writing dead values.
+      assertWritableKeys(Object.keys(ops))
 
       if (Object.keys(ops).length === 0) {
         throw new CliError(

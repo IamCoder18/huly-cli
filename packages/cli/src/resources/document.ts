@@ -24,8 +24,10 @@ import {
   generateId,
   uploadMarkup,
   updateMarkup,
+  updateMarkupRaw,
   looksLikeRawMarkup,
   warnMarkdownFallback,
+  fetchMarkupRead,
 } from './_helpers.js'
 import { readEnv } from '../auth/env.js'
 
@@ -438,7 +440,8 @@ export async function getDocument(
     if ((opts.markdown || opts.rawMarkup) && doc.content) {
       try {
         const body = await withTimeout(
-          client.fetchMarkup(
+          fetchMarkupRead(
+            client,
             DOCUMENT_CLASS as Ref<Class<Doc>>,
             doc._id,
             'content',
@@ -650,7 +653,8 @@ export async function updateDocument(ref: string, opts: UpdateDocumentOpts): Pro
       const currentContent = doc.content
       const currentText = currentContent
         ? await withTimeout(
-            client.fetchMarkup(
+            fetchMarkupRead(
+              client,
               DOCUMENT_CLASS as Ref<Class<Doc>>,
               doc._id,
               'content',
@@ -846,7 +850,8 @@ export async function getSnapshot(
     if ((opts.markdown || opts.rawMarkup) && snap.content) {
       try {
         const body = await withTimeout(
-          client.fetchMarkup(
+          fetchMarkupRead(
+            client,
             SNAPSHOT_CLASS as Ref<Class<Doc>>,
             snap._id,
             'content',
@@ -895,6 +900,128 @@ export async function getSnapshot(
       const body = String(snap.content)
       console.log(body.length > 500 ? body.slice(0, 500) + '…' : body)
     }
+  } finally {
+    await client.close()
+  }
+}
+
+export interface RestoreSnapshotOpts {
+  snapshotId?: string
+  backupTitle?: string
+  dryRun?: boolean
+  json?: boolean
+  ci?: boolean
+  workspace?: string
+  url?: string
+}
+
+/**
+ * Restore a document snapshot (s0.7.445+ `DocumentSnapshot` restore).
+ * Mirrors upstream `restoreDocumentSnapshot`: fetch the snapshot markup,
+ * take a backup snapshot of the current content first, then write the
+ * snapshot markup back to the document's collaborative `content`.
+ */
+export async function restoreSnapshot(ref: string, opts: RestoreSnapshotOpts = {}): Promise<void> {
+  if (!opts.snapshotId) throw new CliError(ExitCode.Validation, 'missing --snapshot-id')
+  const client = await connectCli({ url: opts.url, workspace: opts.workspace })
+  try {
+    const id = await resolveRef(ref, {
+      client,
+      classId: DOCUMENT_CLASS as Ref<Class<Doc>>,
+    })
+    const doc = await client.findOne(DOCUMENT_CLASS, { _id: id as Ref<Document> })
+    if (!doc) throw new CliError(ExitCode.NotFound, `document ${ref} not found`)
+    if (doc.lockedBy != null) {
+      throw new CliError(
+        ExitCode.Validation,
+        `document ${ref} is locked by ${String(doc.lockedBy)} and cannot be restored`,
+      )
+    }
+    const snapId = await resolveRef(opts.snapshotId, {
+      client,
+      classId: SNAPSHOT_CLASS as Ref<Class<Doc>>,
+    })
+    const snap = await client.findOne(SNAPSHOT_CLASS, { _id: snapId as Ref<DocumentSnapshot> })
+    if (!snap) throw new CliError(ExitCode.NotFound, `snapshot ${opts.snapshotId} not found`)
+    if (snap.parent !== id) {
+      throw new CliError(ExitCode.Validation, `snapshot ${opts.snapshotId} is not a child of document ${ref}`)
+    }
+    if (!snap.content) {
+      throw new CliError(ExitCode.Validation, `snapshot ${opts.snapshotId} has no content to restore`)
+    }
+
+    const backupTitle = opts.backupTitle ?? `Before restore (${new Date().toISOString()})`
+    if (opts.dryRun) {
+      console.log(`would restore document ${id} from snapshot ${snapId} (backup: "${backupTitle}")`)
+      return
+    }
+
+    // Snapshot markup, verbatim (prosemirror-JSON) — must not be re-parsed.
+    const markup = String(
+      await withTimeout(
+        client.fetchMarkup(
+          SNAPSHOT_CLASS as Ref<Class<Doc>>,
+          snap._id,
+          'content',
+          snap.content as never,
+          'markup',
+        ),
+        5000,
+        '',
+      ).catch(() => String(snap.content ?? '')),
+    )
+
+    // Backup the current content as a new snapshot before overwriting,
+    // mirroring upstream createDocumentSnapshot-then-restore ordering.
+    let backupId: string | undefined
+    if (doc.content) {
+      try {
+        const currentMarkup = String(
+          await withTimeout(
+            client.fetchMarkup(
+              DOCUMENT_CLASS as Ref<Class<Doc>>,
+              doc._id,
+              'content',
+              doc.content as never,
+              'markup',
+            ),
+            5000,
+            '',
+          ),
+        )
+        if (currentMarkup.length > 0) {
+          backupId = generateId()
+          const backupRef = await uploadMarkup(
+            client,
+            SNAPSHOT_CLASS,
+            backupId as Ref<Doc>,
+            'content',
+            currentMarkup,
+            'raw',
+          )
+          await client.createDoc(
+            SNAPSHOT_CLASS,
+            doc.space as Ref<Space>,
+            { title: backupTitle, content: backupRef, parent: doc._id } as never,
+            backupId as Ref<DocumentSnapshot>,
+          )
+        }
+      } catch {
+        // Best-effort backup: a failed backup read must not lose the restore
+        // source markup we already fetched, but a failed backup *write* after
+        // a successful read should not silently proceed either — rethrow when
+        // we got markup but could not persist the backup.
+        if (backupId !== undefined)
+          throw new CliError(ExitCode.Server, 'backup snapshot failed; restore aborted')
+      }
+    }
+
+    await updateMarkupRaw(client, DOCUMENT_CLASS as Ref<Class<Doc>>, doc._id, 'content', markup)
+    if (shouldJson({ json: opts.json, ci: opts.ci })) {
+      json({ _id: doc._id, restoredFrom: snap._id, backupSnapshotId: backupId ?? null })
+      return
+    }
+    success('restored document', `${String(doc._id)} from snapshot ${String(snap._id)}`, backupId)
   } finally {
     await client.close()
   }
