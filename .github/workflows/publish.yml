@@ -120,7 +120,13 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          pnpm publish --filter @iamcoder18/huly-cli --access public --tag "$TAG" --no-git-checks
+          # Stage via scripts/publish.sh: pnpm publish cannot pack the
+          # bundledDependencies over pnpm's isolated/symlinked store
+          # (ERR_PNPM_BUNDLED_DEPENDENCIES_WITHOUT_HOISTED). publish.sh
+          # installs with real dirs against the vendored SDK tarballs
+          # and packs a tarball, which npm publish uploads (OIDC).
+          bash scripts/publish.sh
+          npm publish .publish-staging/*.tgz --access public --tag "$TAG"
 
       - name: Commit & tag version bump
         id: commit
